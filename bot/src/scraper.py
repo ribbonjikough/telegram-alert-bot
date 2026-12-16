@@ -1,0 +1,252 @@
+"""Playwright scraper for X profile timelines."""
+from __future__ import annotations
+
+import logging
+from contextlib import suppress
+from dataclasses import dataclass, field
+
+from bot.src.config import SKIP_PINNED, TWEETS_PER_CHECK
+
+log = logging.getLogger(__name__)
+
+PAGE_TIMEOUT_MS = 45_000
+TIMELINE_TIMEOUT_MS = 25_000
+SCROLL_PAUSE_MS = 1_500
+MAX_SCROLLS = 12
+MAX_STALLS = 3
+BLOCKED_RESOURCES = {"image", "media", "font"}  # emoji stay readable through their alt text
+ARTICLE = 'article[data-testid="tweet"]'
+
+
+class ScrapeError(Exception):
+    """A profile could not be read."""
+
+
+class LoginRequiredError(ScrapeError):
+    """X wants a login: cookies are missing, invalid or expired."""
+
+
+class AccountUnavailableError(ScrapeError):
+    """The account does not exist, is suspended or is protected."""
+
+
+@dataclass
+class Tweet:
+    id: str
+    author: str
+    display_name: str
+    text: str
+    url_hints: dict = field(default_factory=dict)
+    is_retweet: bool = False
+    truncated: bool = False
+
+    @property
+    def url(self) -> str:
+        return f"https://x.com/{self.author}/status/{self.id}"
+
+
+# Runs inside the page. Emoji images become their alt text, t.co anchors keep the t.co link
+# plus the expanded URL from the title attribute when X provides one.
+EXTRACT_JS = r"""
+() => {
+  const results = [];
+  document.querySelectorAll('article[data-testid="tweet"]').forEach((article) => {
+    const timeEl = article.querySelector('a[href*="/status/"] time');
+    if (!timeEl) return;
+    const m = (timeEl.closest('a').getAttribute('href') || '').match(/^\/([^\/]+)\/status\/(\d+)/);
+    if (!m) return;
+
+    const inQuote = (el) => {
+      const link = el.closest('[role="link"]');
+      return !!link && article.contains(link);
+    };
+    const hints = {};
+    const textOf = (node) => {
+      let out = '';
+      const walk = (n) => {
+        if (n.nodeType === Node.TEXT_NODE) { out += n.textContent; return; }
+        if (n.nodeType !== Node.ELEMENT_NODE) return;
+        if (n.tagName === 'IMG') { out += n.getAttribute('alt') || ''; return; }
+        if (n.tagName === 'BR') { out += '\n'; return; }
+        if (n.tagName === 'A') {
+          const href = n.getAttribute('href') || '';
+          if (href.startsWith('https://t.co/')) {
+            const title = n.getAttribute('title') || '';
+            if (title.startsWith('http')) hints[href] = title;
+            out += href;
+            return;
+          }
+        }
+        n.childNodes.forEach(walk);
+      };
+      walk(node);
+      return out;
+    };
+
+    const textEl = Array.from(article.querySelectorAll('[data-testid="tweetText"]')).find((el) => !inQuote(el));
+    const nameEl = Array.from(article.querySelectorAll('[data-testid="User-Name"]')).find((el) => !inQuote(el));
+    let displayName = '';
+    if (nameEl) displayName = textOf(nameEl.querySelector('a') || nameEl).trim();
+    const text = textEl ? textOf(textEl).trim() : '';
+    const ctx = article.querySelector('[data-testid="socialContext"]');
+    results.push({
+      id: m[2],
+      author: m[1],
+      displayName,
+      text,
+      hints,
+      context: ctx ? ctx.innerText : '',
+      isReply: /^Replying to @/m.test(article.innerText),
+      truncated: !!article.querySelector('[data-testid="tweet-text-show-more-link"]'),
+    });
+  });
+  return results;
+}
+"""
+
+
+def to_tweet(item: dict, profile: str) -> Tweet | None:
+    """Turn one extracted article into a Tweet, or None when it must not be posted.
+
+    Kept: own posts, quote tweets and reposts. Dropped: replies, pinned post (see SKIP_PINNED),
+    and thread context from other accounts that is not a repost.
+    """
+    context = (item.get("context") or "").strip()
+    is_retweet = item["author"].lower() != profile.lower()
+    if item.get("isReply"):
+        return None
+    if is_retweet and not context:
+        return None
+    if SKIP_PINNED and "pinned" in context.lower():
+        return None
+    return Tweet(
+        id=item["id"],
+        author=item["author"],
+        display_name=item.get("displayName") or item["author"],
+        text=item.get("text") or "",
+        url_hints=dict(item.get("hints") or {}),
+        is_retweet=is_retweet,
+        truncated=bool(item.get("truncated")),
+    )
+
+
+async def _diagnose(page, username: str) -> None:
+    """Called when no post rendered: raise the most specific error that explains why."""
+    try:
+        body = (await page.inner_text("body", timeout=5_000)).lower().replace("\u2019", "'")
+    except Exception:  # noqa: BLE001 - diagnosis must never hide the real problem
+        body = ""
+    if "account doesn't exist" in body:
+        raise AccountUnavailableError(f"@{username} does not exist")
+    if "account suspended" in body:
+        raise AccountUnavailableError(f"@{username} is suspended")
+    if "posts are protected" in body or "tweets are protected" in body:
+        raise AccountUnavailableError(f"@{username} is protected")
+    if "/login" in page.url or "/i/flow" in page.url or await page.query_selector('[data-testid="loginButton"]'):
+        raise LoginRequiredError("X asks for a login: cookies are missing, invalid or expired")
+    if "rate limit" in body or "something went wrong" in body:
+        raise ScrapeError("X returned an error page (rate limit or temporary failure)")
+    raise ScrapeError(f"no posts rendered for @{username}")
+
+
+class XScraper:
+    """One headless Chromium per check cycle, shared by all accounts."""
+
+    def __init__(self, cookies: list[dict]) -> None:
+        self._cookies = cookies
+        self._pw = None
+        self._browser = None
+        self._context = None
+
+    async def __aenter__(self) -> "XScraper":
+        from playwright.async_api import async_playwright
+
+        self._pw = await async_playwright().start()
+        try:
+            self._browser = await self._pw.chromium.launch(
+                headless=True, args=["--disable-blink-features=AutomationControlled"]
+            )
+            agent = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{self._browser.version} Safari/537.36"
+            )
+            self._context = await self._browser.new_context(
+                user_agent=agent, locale="en-US", viewport={"width": 1280, "height": 2000}
+            )
+            if self._cookies:
+                await self._context.add_cookies(self._cookies)
+            await self._context.route("**/*", self._route)
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        for closer in (self._context, self._browser):
+            if closer is not None:
+                with suppress(Exception):
+                    await closer.close()
+        if self._pw is not None:
+            with suppress(Exception):
+                await self._pw.stop()
+
+    @staticmethod
+    async def _route(route) -> None:
+        if route.request.resource_type in BLOCKED_RESOURCES:
+            await route.abort()
+        else:
+            await route.continue_()
+
+    async def timeline(self, username: str, limit: int = TWEETS_PER_CHECK) -> list[Tweet]:
+        """Recent posts of one account, newest first in timeline order."""
+        page = await self._context.new_page()
+        try:
+            try:
+                await page.goto(f"https://x.com/{username}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            except Exception as exc:  # noqa: BLE001
+                raise ScrapeError(f"could not open the profile of @{username}: {exc}") from exc
+            try:
+                await page.wait_for_selector(ARTICLE, timeout=TIMELINE_TIMEOUT_MS)
+            except Exception:  # noqa: BLE001 - a timeout here means nothing rendered
+                await _diagnose(page, username)
+            await page.wait_for_timeout(1_000)
+
+            found: dict[str, Tweet] = {}
+            raw_seen: set[str] = set()
+            stalls = 0
+            for _ in range(MAX_SCROLLS):
+                fresh_raw = False
+                for item in await page.evaluate(EXTRACT_JS):
+                    if item["id"] not in raw_seen:
+                        raw_seen.add(item["id"])
+                        fresh_raw = True
+                        tweet = to_tweet(item, username)
+                        if tweet:
+                            found[tweet.id] = tweet
+                if len(found) >= limit:
+                    break
+                stalls = 0 if fresh_raw else stalls + 1
+                if stalls >= MAX_STALLS:
+                    break
+                await page.evaluate("window.scrollBy(0, Math.max(600, window.innerHeight * 0.9))")
+                await page.wait_for_timeout(SCROLL_PAUSE_MS)
+            return list(found.values())[:limit]
+        finally:
+            await page.close()
+
+    async def fill_full_text(self, tweet: Tweet) -> None:
+        """The timeline cuts long posts at 'Show more'; open the post page to get the whole text."""
+        page = await self._context.new_page()
+        try:
+            await page.goto(tweet.url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            await page.wait_for_selector(ARTICLE, timeout=TIMELINE_TIMEOUT_MS)
+            for item in await page.evaluate(EXTRACT_JS):
+                if item["id"] == tweet.id:
+                    tweet.text = item["text"] or tweet.text
+                    tweet.url_hints.update(item["hints"])
+                    tweet.truncated = False
+                    break
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not load the full text of %s, using the shortened text: %s", tweet.url, exc)
+        finally:
+            await page.close()

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets and local state
+.env
+cookies.json
+cookies.txt
+bot_memory.db
+bot_memory.db-wal
+bot_memory.db-shm
+
+# Logs (keep the folder)
+logs/*
+!logs/.gitkeep
+
+# Tooling
+.idea/
+.vscode/
+.pytest_cache/

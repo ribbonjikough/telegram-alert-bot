@@ -1,2 +1,158 @@
-# telegram-alert-bot
-Telegram bot that updates based on website (esp twitter, more to come) and get the posts
+# Twitter/X Feed Reader Bot for Telegram
+
+A self-hosted Telegram bot that watches X (Twitter) accounts and forwards new posts to your private chat, groups
+and channels, in the style of FeedReaderBot. It checks every hour, never reposts a tweet, and can be controlled
+only by one allowed user.
+
+## Features
+
+- Subscribe a private chat, group or channel to any number of X accounts
+- Hourly check (configurable) plus a manual `/check`
+- Images and videos are sent as single messages, followed by one text message:
+
+  ```
+  <b>Display Name</b>
+  tweet text with hashtags and links
+  <a href="https://x.com/user/status/123">tweet</a>
+  ```
+- Retweets and quote tweets are forwarded, replies and the pinned post are skipped
+- t.co links are expanded to the real URL (kept as t.co when the real URL is longer than 100 characters)
+- Long tweets are split into several messages
+- Persistent deduplication in SQLite, so a restart never reposts
+- Groups and channels are picked through Telegram's own chat picker, and the bot checks that it is an administrator
+- Errors are logged to `logs/` and sent to the owner in PM (only the owner)
+
+## Requirements
+
+- Python 3.12
+- A bot token from @BotFather
+- Your numeric Telegram user id
+- A cookie export from a logged-in x.com session (see `docs/cookies.md`)
+
+## Setup
+
+Always work inside the virtual environment `.venv`. Do not install the packages globally.
+
+### Windows (PowerShell)
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m playwright install chromium
+copy .env.example .env
+```
+
+If PowerShell blocks the activation script, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+
+### Linux / macOS
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m playwright install chromium
+cp .env.example .env
+```
+
+On a fresh Linux server Chromium also needs system libraries: `python -m playwright install-deps chromium`
+(needs sudo). `bot/scripts/setup.sh` and `bot/scripts/setup.ps1` run these steps for you.
+
+Every time you open a new terminal, activate the environment again before running anything
+(`source .venv/bin/activate` or `.\.venv\Scripts\Activate.ps1`).
+
+## Configuration
+
+Edit `.env`:
+
+| Variable | Meaning |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | token from @BotFather |
+| `ALLOWED_USER_ID` | your numeric Telegram id, the only user allowed to use the bot |
+| `CHECK_INTERVAL_SECONDS` | seconds between checks, default 3600, minimum 60 |
+| `COOKIES_FILE_PATH` | cookie file, JSON or Netscape, default `cookies.json` |
+| `DB_PATH` | SQLite file, default `bot_memory.db` |
+
+Reminder: `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_ID` ship as placeholders. The bot refuses to start until you
+replace both. Relative paths are resolved from the repository root.
+
+Constants that are not in `.env` (scrape depth, first-run count, pinned handling, URL length limit) live at the top of
+`bot/src/config.py`.
+
+## Run
+
+```bash
+python -m bot.src.main
+```
+
+The first scheduled check runs 60 seconds after startup, then every `CHECK_INTERVAL_SECONDS`. Stop with Ctrl+C.
+Run only one instance per token; a second one causes a 409 Conflict.
+
+## Using the bot
+
+Everything happens in your private chat with the bot.
+
+| Command | What it does |
+| --- | --- |
+| `/start` | registers your private chat and shows help |
+| `/group` | shows saved groups plus "-- Configure a new group --", which opens Telegram's group picker |
+| `/channel` | the same for channels |
+| `/group_list` (or `/destinations`) | lists saved destinations with their ids |
+| `/add <link or @handle>` | subscribe the selected chat to one or more accounts |
+| `/remove` | shows inline buttons with the selected chat's accounts to remove (or `/remove <link>`) |
+| `/list` | lists the selected chat's subscriptions |
+| `/check` | runs a check right now |
+| `/cancel` | back to the private chat |
+
+Adding a group or channel:
+
+1. Add the bot to the group or channel and promote it to Administrator (for a channel it must be allowed to post).
+2. Send `/group` or `/channel` and press "-- Configure a new group --" (or "channel").
+3. Choose the chat in Telegram's picker. The bot checks that it is in the chat and is an administrator, then saves it.
+4. Use `/add`, `/remove` and `/list`. They apply to the selected chat until you send `/cancel`, which returns to your
+   private chat. Saved chats appear as buttons next time (`/group Name`).
+
+If the bot is added and promoted by you, it also registers the chat by itself and tells you in PM. If the bot is removed
+or demoted, the chat, its subscriptions and its dedup memory are deleted and you have to configure it again.
+
+Example `/list` output:
+
+```
+Number of subscriptions: 1 (account: Genshin VC)
+
+1. GenshinImpact (Twitter)
+```
+
+## Logs
+
+`logs/bot.log` holds the normal log, `logs/error.log` only errors. Both rotate. The console shows the same lines in
+colour. Errors that need your attention also arrive in your PM with the last lines of `error.log`.
+
+## Tests
+
+```bash
+python -m unittest discover -s bot/tests -t .
+```
+
+`python -m bot.tools.scrape_test <username> [--media]` reads one account without Telegram, which is the quickest way
+to debug cookies or X layout changes.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| "ALLOWED_USER_ID is not set" at startup | fill in `.env` |
+| "X login problem" in PM | cookies missing or expired, export new ones (`docs/cookies.md`) |
+| "no posts rendered" | X returned an empty or error page, try `bot.tools.scrape_test`; check the account language is English |
+| "Executable doesn't exist" | run `python -m playwright install chromium` |
+| Conflict (409) | another copy of the bot is running with the same token |
+| Chat removed after a send error | Telegram answered 403 or a rights error; add the bot as Administrator again |
+| No videos | gallery-dl and fxtwitter both failed or the file is above 50 MB; the tweet link is still sent |
+
+## Known limits
+
+- Scraping X is fragile. If X changes its page layout, `EXTRACT_JS` in `bot/src/scraper.py` is the place to fix.
+- A reposted tweet is shown with the original author's name and link, as the layout has no retweet label.
+- The scraper reads English labels ("Pinned", "Replying to"), so keep the cookie account's language on English.

@@ -1,0 +1,81 @@
+"""Entry point: python -m bot.src.main"""
+from __future__ import annotations
+
+import logging
+import sys
+
+from telegram import BotCommand
+from telegram.error import InvalidToken
+from telegram.ext import Application, ContextTypes
+
+from bot.src.checker import Checker
+from bot.src.config import FIRST_CHECK_DELAY_SECONDS, ConfigError, load_settings
+from bot.src.db import Database
+from bot.src.handlers import register
+from bot.src.logging_setup import setup_logging
+from bot.src.notify import Notifier
+
+log = logging.getLogger("main")
+
+COMMANDS = [
+    BotCommand("group", "Choose or configure a group"),
+    BotCommand("channel", "Choose or configure a channel"),
+    BotCommand("group_list", "List saved groups and channels"),
+    BotCommand("add", "Subscribe to an X account"),
+    BotCommand("remove", "Remove a subscription"),
+    BotCommand("list", "Show subscriptions"),
+    BotCommand("check", "Check all feeds now"),
+    BotCommand("cancel", "Back to the private chat"),
+]
+
+
+async def post_init(app: Application) -> None:
+    settings = app.bot_data["settings"]
+    db = Database(settings.db_path)
+    await db.connect()
+    notifier = Notifier(app.bot, settings.allowed_user_id)
+    app.bot_data.update(db=db, notifier=notifier, checker=Checker(app.bot, db, settings, notifier))
+    try:
+        me = await app.bot.get_me()
+        await app.bot.set_my_commands(COMMANDS)
+    except InvalidToken:
+        log.critical("Telegram rejected TELEGRAM_BOT_TOKEN. Check the value in .env.")
+        raise SystemExit(1) from None
+    log.success("Bot started as @%s, checking every %d seconds", me.username, settings.check_interval)
+
+
+async def post_shutdown(app: Application) -> None:
+    db = app.bot_data.get("db")
+    if db is not None:
+        await db.close()
+    log.info("Bot stopped")
+
+
+async def scheduled_check(context: ContextTypes.DEFAULT_TYPE) -> None:
+    checker = context.application.bot_data["checker"]
+    if checker.lock.locked():
+        log.warning("The previous check is still running; skipping this scheduled run")
+        return
+    await checker.run()
+
+
+def main() -> None:
+    setup_logging()
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        log.critical("%s", exc)
+        sys.exit(1)
+    app = Application.builder().token(settings.token).post_init(post_init).post_shutdown(post_shutdown).build()
+    app.bot_data["settings"] = settings
+    register(app)
+    if app.job_queue is None:
+        log.critical('JobQueue is unavailable. Install the extra: pip install "python-telegram-bot[job-queue]"')
+        sys.exit(1)
+    app.job_queue.run_repeating(scheduled_check, interval=settings.check_interval,
+                                first=FIRST_CHECK_DELAY_SECONDS, name="check")
+    app.run_polling(allowed_updates=["message", "callback_query", "my_chat_member"])
+
+
+if __name__ == "__main__":
+    main()
