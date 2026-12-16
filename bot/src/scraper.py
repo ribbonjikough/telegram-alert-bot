@@ -1,20 +1,22 @@
 """Playwright scraper for X profile timelines."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
 
-from bot.src.config import SKIP_PINNED, TWEETS_PER_CHECK
+from bot.src.config import LOG_DIR, SKIP_PINNED, TWEETS_PER_CHECK
+from bot.src.cookies import has_session
 
 log = logging.getLogger(__name__)
 
 PAGE_TIMEOUT_MS = 45_000
-TIMELINE_TIMEOUT_MS = 25_000
+TIMELINE_TIMEOUT_MS = 45_000
 SCROLL_PAUSE_MS = 1_500
 MAX_SCROLLS = 12
 MAX_STALLS = 3
-BLOCKED_RESOURCES = {"image", "media", "font"}  # emoji stay readable through their alt text
+BLOCKED_RESOURCES = {"media"}  # videos are fetched separately; images and fonts must load or X may render a blank page
 ARTICLE = 'article[data-testid="tweet"]'
 
 
@@ -130,7 +132,28 @@ def to_tweet(item: dict, profile: str) -> Tweet | None:
     )
 
 
-async def _diagnose(page, username: str) -> None:
+async def _dump(page, username: str, api_errors: list) -> None:
+    """Save what the page looked like when no post rendered, so the cause can be read from logs/debug."""
+    folder = LOG_DIR / "debug"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            body = (await page.inner_text("body", timeout=5_000))[:2000]
+        except Exception as exc:  # noqa: BLE001
+            body = f"(could not read the page text: {exc})"
+        try:
+            title = await page.title()
+        except Exception:  # noqa: BLE001
+            title = "(unknown)"
+        (folder / f"{username}.txt").write_text(
+            f"url: {page.url}\ntitle: {title}\nevents:\n" + "\n".join(api_errors) + f"\n\n{body}\n", encoding="utf-8")
+        await page.screenshot(path=str(folder / f"{username}.png"), timeout=10_000)
+        log.warning("Saved debug files for @%s to %s", username, folder)
+    except Exception as exc:  # noqa: BLE001 - debugging aid, never a reason to fail
+        log.warning("Could not save debug files: %s", exc)
+
+
+async def _diagnose(page, username: str, logged_in: bool) -> None:
     """Called when no post rendered: raise the most specific error that explains why."""
     try:
         body = (await page.inner_text("body", timeout=5_000)).lower().replace("\u2019", "'")
@@ -142,6 +165,8 @@ async def _diagnose(page, username: str) -> None:
         raise AccountUnavailableError(f"@{username} is suspended")
     if "posts are protected" in body or "tweets are protected" in body:
         raise AccountUnavailableError(f"@{username} is protected")
+    if not logged_in:
+        raise LoginRequiredError("no logged-in cookies were loaded (cookies.txt or cookies.json with auth_token)")
     if "/login" in page.url or "/i/flow" in page.url or await page.query_selector('[data-testid="loginButton"]'):
         raise LoginRequiredError("X asks for a login: cookies are missing, invalid or expired")
     if "rate limit" in body or "something went wrong" in body:
@@ -163,9 +188,13 @@ class XScraper:
 
         self._pw = await async_playwright().start()
         try:
-            self._browser = await self._pw.chromium.launch(
-                headless=True, args=["--disable-blink-features=AutomationControlled"]
-            )
+            args = ["--disable-blink-features=AutomationControlled"]
+            try:
+                # Full Chromium in new headless mode looks more like a normal browser than the headless shell.
+                self._browser = await self._pw.chromium.launch(headless=True, channel="chromium", args=args)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Could not start full Chromium (%s); using the default headless browser", exc)
+                self._browser = await self._pw.chromium.launch(headless=True, args=args)
             agent = (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                 f"(KHTML, like Gecko) Chrome/{self._browser.version} Safari/537.36"
@@ -173,6 +202,7 @@ class XScraper:
             self._context = await self._browser.new_context(
                 user_agent=agent, locale="en-US", viewport={"width": 1280, "height": 2000}
             )
+            await self._context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
             if self._cookies:
                 await self._context.add_cookies(self._cookies)
             await self._context.route("**/*", self._route)
@@ -185,7 +215,7 @@ class XScraper:
         for closer in (self._context, self._browser):
             if closer is not None:
                 with suppress(Exception):
-                    await closer.close()
+                    await asyncio.wait_for(closer.close(), 20)
         if self._pw is not None:
             with suppress(Exception):
                 await self._pw.stop()
@@ -200,6 +230,20 @@ class XScraper:
     async def timeline(self, username: str, limit: int = TWEETS_PER_CHECK) -> list[Tweet]:
         """Recent posts of one account, newest first in timeline order."""
         page = await self._context.new_page()
+        api_errors: list = []
+
+        def on_response(resp) -> None:
+            if "/i/api/" in resp.url and resp.status >= 400 and len(api_errors) < 10:
+                api_errors.append(f"{resp.status} {resp.url.split('?')[0][-80:]}")
+
+        def note(kind: str, text: str) -> None:
+            if len(api_errors) < 30:
+                api_errors.append(f"{kind}: {text[:200]}")
+
+        page.on("response", on_response)
+        page.on("console", lambda m: note("console", m.text) if m.type in ("error", "warning") else None)
+        page.on("pageerror", lambda e: note("pageerror", str(e)))
+        page.on("requestfailed", lambda r: note("requestfailed", f"{r.url[:120]} {r.failure}"))
         try:
             try:
                 await page.goto(f"https://x.com/{username}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
@@ -208,7 +252,8 @@ class XScraper:
             try:
                 await page.wait_for_selector(ARTICLE, timeout=TIMELINE_TIMEOUT_MS)
             except Exception:  # noqa: BLE001 - a timeout here means nothing rendered
-                await _diagnose(page, username)
+                await _dump(page, username, api_errors)
+                await _diagnose(page, username, has_session(self._cookies))
             await page.wait_for_timeout(1_000)
 
             found: dict[str, Tweet] = {}

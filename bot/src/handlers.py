@@ -13,7 +13,7 @@ from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, ChatMemb
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
 from bot.src.config import OWNER_PM_TITLE
-from bot.src.formatter import parse_username
+from bot.src.formatter import build_list_text, handle_of, parse_username
 from bot.src.sender import DestinationLost, tg_call
 
 log = logging.getLogger(__name__)
@@ -83,10 +83,6 @@ def _labels(rows) -> dict:
     for r in rows:
         counts[r["title"]] = counts.get(r["title"], 0) + 1
     return {(r["title"] if counts[r["title"]] == 1 else f"{r['title']} ({r['target_chat_id']})"): r for r in rows}
-
-
-def _handle(sub) -> str:
-    return sub["twitter_url"].rstrip("/").rsplit("/", 1)[-1]
 
 
 # commands -----------------------------------------------------------------------
@@ -177,7 +173,7 @@ async def cmd_remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not subs:
         await update.message.reply_text(f"No subscriptions in {dest['title']}.")
         return
-    keyboard = [[InlineKeyboardButton(f"@{_handle(s)}", callback_data=f"rm:{chat_id}:{s['twitter_username']}")]
+    keyboard = [[InlineKeyboardButton(f"@{handle_of(s)}", callback_data=f"rm:{chat_id}:{s['twitter_username']}")]
                 for s in subs]
     await update.message.reply_text(f"Choose an account to remove from {dest['title']}:",
                                     reply_markup=InlineKeyboardMarkup(keyboard))
@@ -203,13 +199,8 @@ async def on_remove_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     dest = await _selected(update, context)
     subs = await _db(context).list_subscriptions(dest["target_chat_id"])
-    lines = [f"Number of subscriptions: {len(subs)} (account: {html.escape(dest['title'])})", ""]
-    for i, s in enumerate(subs, 1):
-        name = _handle(s)
-        lines.append(f'{i}. <a href="{html.escape(s["twitter_url"])}">{html.escape(name)} (Twitter) </a>')
-    if not subs:
-        lines.append("Nothing yet. Use /add <link or @handle>.")
-    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW)
+    await update.message.reply_text(build_list_text(dest["title"], subs), parse_mode=ParseMode.HTML,
+                                    link_preview_options=NO_PREVIEW)
 
 
 async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

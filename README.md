@@ -27,7 +27,7 @@ only by one allowed user.
 - Python 3.12
 - A bot token from @BotFather
 - Your numeric Telegram user id
-- A cookie export from a logged-in x.com session (see `docs/cookies.md`)
+- A cookie export from a logged-in x.com session, saved as `cookies.txt` or `cookies.json` (see `docs/cookies.md`)
 
 ## Setup
 
@@ -72,7 +72,7 @@ Edit `.env`:
 | `TELEGRAM_BOT_TOKEN` | token from @BotFather |
 | `ALLOWED_USER_ID` | your numeric Telegram id, the only user allowed to use the bot |
 | `CHECK_INTERVAL_SECONDS` | seconds between checks, default 3600, minimum 60 |
-| `COOKIES_FILE_PATH` | cookie file, JSON or Netscape, default `cookies.json` |
+| `COOKIES_FILE_PATH` | cookie file, JSON or Netscape, default `cookies.txt`; `cookies.json` is tried too if the first has no cookies |
 | `DB_PATH` | SQLite file, default `bot_memory.db` |
 
 Reminder: `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_ID` ship as placeholders. The bot refuses to start until you
@@ -87,7 +87,7 @@ Constants that are not in `.env` (scrape depth, first-run count, pinned handling
 python -m bot.src.main
 ```
 
-The first scheduled check runs 60 seconds after startup, then every `CHECK_INTERVAL_SECONDS`. Stop with Ctrl+C.
+A check runs 5 seconds after startup (it reads the latest 15 posts of every account), then every `CHECK_INTERVAL_SECONDS`. Stop with Ctrl+C.
 Run only one instance per token; a second one causes a 409 Conflict.
 
 ## Using the bot

@@ -6,7 +6,8 @@ X often hides timelines from logged-out visitors, so the bot loads cookies from 
 2. Export the cookies of x.com with any browser cookie-export extension. Both formats are accepted:
    - JSON (a list of cookie objects, or a Playwright storage-state file with a "cookies" key)
    - Netscape `cookies.txt`
-3. Save the file as `cookies.json` (or `cookies.txt`) in the repository root, or point `COOKIES_FILE_PATH` in `.env` at it.
+3. Save the file as `cookies.txt` (or `cookies.json`) in the repository root. The bot tries `COOKIES_FILE_PATH`, then
+   `cookies.txt`, then `cookies.json`, and uses the first one that contains cookies.
 4. The file must contain the `auth_token` and `ct0` cookies. The bot logs a warning when `auth_token` is missing.
 
 Notes:

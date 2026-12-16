@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bot.src.cookies import CookieError, has_session, load_cookies, write_netscape
+from bot.src.cookies import CookieError, has_session, load_cookies, load_cookies_auto, write_netscape
 
 JSON_COOKIES = [
     {"name": "auth_token", "value": "t", "domain": ".x.com", "path": "/", "secure": True, "httpOnly": True,
@@ -53,6 +53,30 @@ class Cookies(unittest.TestCase):
             write_netscape(cookies, out)
             again = load_cookies(out)
         self.assertEqual([(c["name"], c["value"]) for c in again], [(c["name"], c["value"]) for c in cookies])
+
+    def test_auto_picks_available_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "cookies.json").write_text(json.dumps(JSON_COOKIES), encoding="utf-8")
+            cookies, used = load_cookies_auto(root / "cookies.txt")  # configured file does not exist
+            self.assertEqual(used.name, "cookies.json")
+            self.assertEqual(len(cookies), 2)
+            (root / "cookies.txt").write_text(NETSCAPE, encoding="utf-8")
+            cookies, used = load_cookies_auto(root / "cookies.json")  # both exist: configured one first
+            self.assertEqual(used.name, "cookies.json")
+            cookies, used = load_cookies_auto(root / "cookies.txt")
+            self.assertEqual(used.name, "cookies.txt")
+
+    def test_auto_with_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(load_cookies_auto(Path(d) / "cookies.txt"), ([], None))
+
+    def test_auto_skips_broken_file_when_another_works(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "cookies.json").write_text("[{broken", encoding="utf-8")
+            (root / "cookies.txt").write_text(NETSCAPE, encoding="utf-8")
+            self.assertEqual(load_cookies_auto(root / "cookies.json")[1].name, "cookies.txt")
 
 
 if __name__ == "__main__":
