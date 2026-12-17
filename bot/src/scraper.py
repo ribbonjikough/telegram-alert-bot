@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ SCROLL_PAUSE_MS = 1_500
 MAX_SCROLLS = 12
 MAX_STALLS = 3
 BLOCKED_RESOURCES = {"media"}  # videos are fetched separately; images and fonts must load or X may render a blank page
-ARTICLE = 'article[data-testid="tweet"]'
+ARTICLE = 'article a[href*="/status/"] time'  # a post is ready once its timestamp link exists
 
 
 class ScrapeError(Exception):
@@ -52,7 +53,7 @@ class Tweet:
 EXTRACT_JS = r"""
 () => {
   const results = [];
-  document.querySelectorAll('article[data-testid="tweet"]').forEach((article) => {
+  document.querySelectorAll('article').forEach((article) => {
     const timeEl = article.querySelector('a[href*="/status/"] time');
     if (!timeEl) return;
     const m = (timeEl.closest('a').getAttribute('href') || '').match(/^\/([^\/]+)\/status\/(\d+)/);
@@ -107,20 +108,28 @@ EXTRACT_JS = r"""
 """
 
 
+def reject_reason(item: dict, profile: str) -> str | None:
+    """Why an extracted article must not be posted, or None when it is fine."""
+    context = (item.get("context") or "").strip()
+    is_retweet = item["author"].lower() != profile.lower()
+    if item.get("isReply"):
+        return "reply"
+    if is_retweet and not context:
+        return "other account without a repost label"
+    if SKIP_PINNED and "pinned" in context.lower():
+        return "pinned"
+    return None
+
+
 def to_tweet(item: dict, profile: str) -> Tweet | None:
     """Turn one extracted article into a Tweet, or None when it must not be posted.
 
     Kept: own posts, quote tweets and reposts. Dropped: replies, pinned post (see SKIP_PINNED),
     and thread context from other accounts that is not a repost.
     """
-    context = (item.get("context") or "").strip()
+    if reject_reason(item, profile):
+        return None
     is_retweet = item["author"].lower() != profile.lower()
-    if item.get("isReply"):
-        return None
-    if is_retweet and not context:
-        return None
-    if SKIP_PINNED and "pinned" in context.lower():
-        return None
     return Tweet(
         id=item["id"],
         author=item["author"],
@@ -132,7 +141,34 @@ def to_tweet(item: dict, profile: str) -> Tweet | None:
     )
 
 
-async def _dump(page, username: str, api_errors: list) -> None:
+PROBE_JS = r"""
+() => {
+  const count = (s) => document.querySelectorAll(s).length;
+  const time = document.querySelector('time');
+  const holder = time && (time.closest('article') || time.closest('[data-testid="cellInnerDiv"]') || time.parentElement);
+  return {
+    article: count('article'),
+    articleTestidTweet: count('article[data-testid="tweet"]'),
+    tweetText: count('[data-testid="tweetText"]'),
+    userName: count('[data-testid="User-Name"]'),
+    time: count('time'),
+    cellInnerDiv: count('[data-testid="cellInnerDiv"]'),
+    holderTag: holder ? holder.tagName : null,
+    holderAttrs: holder ? Array.from(holder.attributes).map((a) => a.name + '=' + a.value.slice(0, 60)) : null,
+    holderHtml: holder ? holder.outerHTML.slice(0, 3500) : null,
+  };
+}
+"""
+
+
+async def _keep_body(resp, captured: dict) -> None:
+    try:
+        captured["usertweets"] = await resp.text()
+    except Exception:  # noqa: BLE001
+        captured.pop("usertweets", None)
+
+
+async def _dump(page, username: str, api_errors: list, captured: dict) -> None:
     """Save what the page looked like when no post rendered, so the cause can be read from logs/debug."""
     folder = LOG_DIR / "debug"
     try:
@@ -145,8 +181,17 @@ async def _dump(page, username: str, api_errors: list) -> None:
             title = await page.title()
         except Exception:  # noqa: BLE001
             title = "(unknown)"
+        try:
+            probe = json.dumps(await page.evaluate(PROBE_JS), indent=1)
+        except Exception as exc:  # noqa: BLE001
+            probe = f"(probe failed: {exc})"
         (folder / f"{username}.txt").write_text(
-            f"url: {page.url}\ntitle: {title}\nevents:\n" + "\n".join(api_errors) + f"\n\n{body}\n", encoding="utf-8")
+            f"url: {page.url}\ntitle: {title}\nevents:\n" + "\n".join(api_errors)
+            + f"\n\ndom probe:\n{probe}\n\npage text:\n{body}\n", encoding="utf-8")
+        if captured.get("usertweets"):
+            (folder / f"{username}_usertweets.json").write_text(captured["usertweets"], encoding="utf-8")
+        if captured.get("raw"):
+            (folder / f"{username}_raw.json").write_text(captured["raw"], encoding="utf-8")
         await page.screenshot(path=str(folder / f"{username}.png"), timeout=10_000)
         log.warning("Saved debug files for @%s to %s", username, folder)
     except Exception as exc:  # noqa: BLE001 - debugging aid, never a reason to fail
@@ -231,8 +276,12 @@ class XScraper:
         """Recent posts of one account, newest first in timeline order."""
         page = await self._context.new_page()
         api_errors: list = []
+        captured: dict = {}
 
         def on_response(resp) -> None:
+            if "UserTweets" in resp.url and resp.status == 200 and "usertweets" not in captured:
+                captured["usertweets"] = ""
+                asyncio.ensure_future(_keep_body(resp, captured))
             if "/i/api/" in resp.url and resp.status >= 400 and len(api_errors) < 10:
                 api_errors.append(f"{resp.status} {resp.url.split('?')[0][-80:]}")
 
@@ -252,11 +301,13 @@ class XScraper:
             try:
                 await page.wait_for_selector(ARTICLE, timeout=TIMELINE_TIMEOUT_MS)
             except Exception:  # noqa: BLE001 - a timeout here means nothing rendered
-                await _dump(page, username, api_errors)
+                await _dump(page, username, api_errors, captured)
                 await _diagnose(page, username, has_session(self._cookies))
             await page.wait_for_timeout(1_000)
 
             found: dict[str, Tweet] = {}
+            raw_items: list = []
+            reasons: dict = {}
             raw_seen: set[str] = set()
             stalls = 0
             for _ in range(MAX_SCROLLS):
@@ -265,9 +316,13 @@ class XScraper:
                     if item["id"] not in raw_seen:
                         raw_seen.add(item["id"])
                         fresh_raw = True
+                        raw_items.append(item)
                         tweet = to_tweet(item, username)
                         if tweet:
                             found[tweet.id] = tweet
+                        else:
+                            why = reject_reason(item, username)
+                            reasons[why] = reasons.get(why, 0) + 1
                 if len(found) >= limit:
                     break
                 stalls = 0 if fresh_raw else stalls + 1
@@ -275,6 +330,11 @@ class XScraper:
                     break
                 await page.evaluate("window.scrollBy(0, Math.max(600, window.innerHeight * 0.9))")
                 await page.wait_for_timeout(SCROLL_PAUSE_MS)
+            log.info("@%s: %d posts on the page, %d kept, dropped: %s", username, len(raw_seen), len(found),
+                     reasons or "none")
+            if not found:
+                captured["raw"] = json.dumps(raw_items, ensure_ascii=False, indent=1)[:60000]
+                await _dump(page, username, api_errors, captured)
             return list(found.values())[:limit]
         finally:
             await page.close()
