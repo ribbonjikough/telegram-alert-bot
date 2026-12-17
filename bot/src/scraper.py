@@ -19,7 +19,7 @@ SCROLL_PAUSE_MS = 1_500
 MAX_SCROLLS = 12
 MAX_STALLS = 3
 BLOCKED_RESOURCES = {"media"}  # videos are fetched separately; images and fonts must load or X may render a blank page
-ARTICLE = 'article a[href*="/status/"] time'  # a post is ready once its timestamp link exists
+ARTICLE = 'article a[href*="/status/"]'  # a post is ready once its permalink exists
 
 
 class ScrapeError(Exception):
@@ -55,10 +55,10 @@ EXTRACT_JS = r"""
 () => {
   const results = [];
   document.querySelectorAll('article').forEach((article) => {
-    const timeEl = article.querySelector('a[href*="/status/"] time');
-    if (!timeEl) return;
-    const m = (timeEl.closest('a').getAttribute('href') || '').match(/^\/([^\/]+)\/status\/(\d+)/);
-    if (!m) return;
+    const link = Array.from(article.querySelectorAll('a[href*="/status/"]')).find(
+      (a) => /^\/[^\/?#]+\/status\/\d+\/?(?:[?#].*)?$/.test(a.getAttribute('href') || ''));
+    if (!link) return;
+    const m = link.getAttribute('href').match(/^\/([^\/?#]+)\/status\/(\d+)/);
 
     const inQuote = (el) => {
       const link = el.closest('[role="link"]');
@@ -87,12 +87,33 @@ EXTRACT_JS = r"""
       return out;
     };
 
-    const textEl = Array.from(article.querySelectorAll('[data-testid="tweetText"]')).find((el) => !inQuote(el));
+    const authorBox = article.querySelector('[id$="-author"]');
+    const socialBox = article.querySelector('[id$="-social"]');
+    const inHeader = (el) => (authorBox && authorBox.contains(el)) || (socialBox && socialBox.contains(el));
     const nameEl = Array.from(article.querySelectorAll('[data-testid="User-Name"]')).find((el) => !inQuote(el));
     let displayName = '';
-    if (nameEl) displayName = textOf(nameEl.querySelector('a') || nameEl).trim();
-    const text = textEl ? textOf(textEl).trim() : '';
-    const ctx = article.querySelector('[data-testid="socialContext"]');
+    if (nameEl) {
+      displayName = textOf(nameEl.querySelector('a') || nameEl).trim();
+    } else if (authorBox) {
+      displayName = textOf(authorBox.querySelector('div[dir="auto"]') || authorBox).trim();
+    }
+    let textEl = Array.from(article.querySelectorAll('[data-testid="tweetText"]')).find((el) => !inQuote(el));
+    if (!textEl) {
+      textEl = Array.from(article.querySelectorAll('[lang]')).find(
+        (el) => !inQuote(el) && !inHeader(el) && el.innerText.trim());
+    }
+    let text = textEl ? textOf(textEl).trim() : '';
+    if (!textEl) {  // last resort: the lines between the timestamp and the engagement counters
+      const lines = article.innerText.split('\n').map((l) => l.trim());
+      const at = lines.findIndex((l) => /^(\d+[smhd]|[A-Z][a-z]{2} \d{1,2}(, \d{4})?)$/.test(l));
+      if (at >= 0) {
+        const rest = lines.slice(at + 1);
+        while (rest.length && (rest[rest.length - 1] === '' || /^[\d.,]+[KMB]?$/.test(rest[rest.length - 1])
+               || /^From /.test(rest[rest.length - 1]))) rest.pop();
+        text = rest.join('\n').trim();
+      }
+    }
+    const ctx = socialBox || article.querySelector('[data-testid="socialContext"]');
     results.push({
       id: m[2],
       author: m[1],
@@ -101,7 +122,7 @@ EXTRACT_JS = r"""
       hints,
       context: ctx ? ctx.innerText : '',
       isReply: /^Replying to @/m.test(article.innerText),
-      truncated: !!article.querySelector('[data-testid="tweet-text-show-more-link"]'),
+      truncated: !!article.querySelector('[data-testid="tweet-text-show-more-link"]') || /^Show more$/m.test(article.innerText),
     });
   });
   return results;
@@ -157,6 +178,26 @@ PROBE_JS = r"""
     holderTag: holder ? holder.tagName : null,
     holderAttrs: holder ? Array.from(holder.attributes).map((a) => a.name + '=' + a.value.slice(0, 60)) : null,
     holderHtml: holder ? holder.outerHTML.slice(0, 3500) : null,
+    readyState: document.readyState,
+    scripts: document.scripts.length,
+    initialState: typeof window.__INITIAL_STATE__ !== 'undefined',
+    resourceCount: performance.getEntriesByType('resource').length,
+    badResources: performance.getEntriesByType('resource').filter((r) => r.responseStatus >= 400).slice(0, 12)
+      .map((r) => r.responseStatus + ' ' + r.name.slice(0, 110)),
+    articlesHtml: (() => {
+      const keep = new Set(['href', 'id', 'role', 'dir', 'lang', 'alt', 'aria-label', 'datetime']);
+      const clean = (el) => {
+        const c = el.cloneNode(true);
+        c.querySelectorAll('svg').forEach((s) => s.replaceChildren());
+        c.querySelectorAll('*').forEach((n) => {
+          Array.from(n.attributes).forEach((a) => {
+            if (!keep.has(a.name) && !a.name.startsWith('data-')) n.removeAttribute(a.name);
+          });
+        });
+        return c.outerHTML;
+      };
+      return Array.from(document.querySelectorAll('article')).slice(0, 2).map((a) => clean(a).slice(0, 7000));
+    })(),
   };
 }
 """
@@ -196,7 +237,7 @@ async def _dump(page, username: str, api_errors: list, captured: dict) -> None:
             (folder / f"{username}_usertweets.json").write_text(sample, encoding="utf-8")
         if captured.get("raw"):
             (folder / f"{username}_raw.json").write_text(captured["raw"], encoding="utf-8")
-        await page.screenshot(path=str(folder / f"{username}.png"), timeout=10_000)
+        await page.screenshot(path=str(folder / f"{username}.jpg"), type="jpeg", quality=55, timeout=10_000)
         log.warning("Saved debug files for @%s to %s", username, folder)
     except Exception as exc:  # noqa: BLE001 - debugging aid, never a reason to fail
         log.warning("Could not save debug files: %s", exc)
