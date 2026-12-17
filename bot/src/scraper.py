@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from bot.src.config import LOG_DIR, SKIP_PINNED, TWEETS_PER_CHECK
 from bot.src.cookies import has_session
+from bot.src.graphql import parse_timeline
 
 log = logging.getLogger(__name__)
 
@@ -161,11 +162,13 @@ PROBE_JS = r"""
 """
 
 
-async def _keep_body(resp, captured: dict) -> None:
+async def _keep_body(resp, bodies: list) -> None:
     try:
-        captured["usertweets"] = await resp.text()
+        text = await resp.text()
     except Exception:  # noqa: BLE001
-        captured.pop("usertweets", None)
+        return
+    if len(text) < 5_000_000:
+        bodies.append(text)
 
 
 async def _dump(page, username: str, api_errors: list, captured: dict) -> None:
@@ -188,8 +191,9 @@ async def _dump(page, username: str, api_errors: list, captured: dict) -> None:
         (folder / f"{username}.txt").write_text(
             f"url: {page.url}\ntitle: {title}\nevents:\n" + "\n".join(api_errors)
             + f"\n\ndom probe:\n{probe}\n\npage text:\n{body}\n", encoding="utf-8")
-        if captured.get("usertweets"):
-            (folder / f"{username}_usertweets.json").write_text(captured["usertweets"], encoding="utf-8")
+        sample = next((b for b in captured.get("bodies", []) if "full_text" in b), "")
+        if sample:
+            (folder / f"{username}_usertweets.json").write_text(sample, encoding="utf-8")
         if captured.get("raw"):
             (folder / f"{username}_raw.json").write_text(captured["raw"], encoding="utf-8")
         await page.screenshot(path=str(folder / f"{username}.png"), timeout=10_000)
@@ -245,7 +249,8 @@ class XScraper:
                 f"(KHTML, like Gecko) Chrome/{self._browser.version} Safari/537.36"
             )
             self._context = await self._browser.new_context(
-                user_agent=agent, locale="en-US", viewport={"width": 1280, "height": 2000}
+                user_agent=agent, locale="en-US", viewport={"width": 1280, "height": 2000},
+                service_workers="block",  # lets the page events see X's own requests
             )
             await self._context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
             if self._cookies:
@@ -276,31 +281,50 @@ class XScraper:
         """Recent posts of one account, newest first in timeline order."""
         page = await self._context.new_page()
         api_errors: list = []
-        captured: dict = {}
-
-        def on_response(resp) -> None:
-            if "UserTweets" in resp.url and resp.status == 200 and "usertweets" not in captured:
-                captured["usertweets"] = ""
-                asyncio.ensure_future(_keep_body(resp, captured))
-            if "/i/api/" in resp.url and resp.status >= 400 and len(api_errors) < 10:
-                api_errors.append(f"{resp.status} {resp.url.split('?')[0][-80:]}")
+        bodies: list = []
+        captured: dict = {"bodies": bodies}
 
         def note(kind: str, text: str) -> None:
-            if len(api_errors) < 30:
+            if len(api_errors) < 40:
                 api_errors.append(f"{kind}: {text[:200]}")
+
+        def on_response(resp) -> None:
+            if resp.status >= 400:
+                note(f"http {resp.status}", resp.url.split("?")[0][-110:])
+            if "/i/api/graphql/" in resp.url and resp.status == 200:
+                note("graphql", resp.url.split("?")[0][-60:])
+                asyncio.ensure_future(_keep_body(resp, bodies))
 
         page.on("response", on_response)
         page.on("console", lambda m: note("console", m.text) if m.type in ("error", "warning") else None)
         page.on("pageerror", lambda e: note("pageerror", str(e)))
         page.on("requestfailed", lambda r: note("requestfailed", f"{r.url[:120]} {r.failure}"))
+
+        def json_items() -> list:
+            """Posts from X's own timeline responses (independent of the page markup), oldest response first."""
+            out, seen = [], set()
+            for body in list(bodies):
+                try:
+                    parsed = parse_timeline(json.loads(body))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                for item in parsed:
+                    if item["id"] not in seen:
+                        seen.add(item["id"])
+                        out.append(item)
+            return out
         try:
             try:
                 await page.goto(f"https://x.com/{username}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
             except Exception as exc:  # noqa: BLE001
                 raise ScrapeError(f"could not open the profile of @{username}: {exc}") from exc
-            try:
-                await page.wait_for_selector(ARTICLE, timeout=TIMELINE_TIMEOUT_MS)
-            except Exception:  # noqa: BLE001 - a timeout here means nothing rendered
+            ready = False
+            for _ in range(TIMELINE_TIMEOUT_MS // 500):
+                if json_items() or await page.query_selector(ARTICLE):
+                    ready = True
+                    break
+                await page.wait_for_timeout(500)
+            if not ready:
                 await _dump(page, username, api_errors, captured)
                 await _diagnose(page, username, has_session(self._cookies))
             await page.wait_for_timeout(1_000)
@@ -312,7 +336,7 @@ class XScraper:
             stalls = 0
             for _ in range(MAX_SCROLLS):
                 fresh_raw = False
-                for item in await page.evaluate(EXTRACT_JS):
+                for item in (json_items() or await page.evaluate(EXTRACT_JS)):
                     if item["id"] not in raw_seen:
                         raw_seen.add(item["id"])
                         fresh_raw = True
