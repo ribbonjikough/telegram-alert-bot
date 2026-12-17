@@ -33,6 +33,12 @@ class ToTweet(unittest.TestCase):
     def test_empty_display_name_falls_back_to_handle(self):
         self.assertEqual(to_tweet(item(displayName=""), "Acme").display_name, "Acme")
 
+    def test_repost_header_uses_the_reposting_account(self):
+        t = to_tweet(item(author="Other", displayName="Other Name", context="Acme Inc reposted"), "Acme")
+        self.assertEqual((t.is_retweet, t.reposter_name, t.header_name), (True, "Acme Inc", "Acme Inc"))
+        self.assertEqual(to_tweet(item(), "Acme").header_name, "Acme Inc")
+        self.assertEqual(to_tweet(item(author="Other", context="reposted"), "Acme").reposter_name, "")
+
 
 if __name__ == "__main__":
     unittest.main()

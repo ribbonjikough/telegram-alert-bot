@@ -175,7 +175,9 @@ class Checker:
             except (MediaError, httpx.HTTPError, OSError) as exc:
                 log.warning("Could not download a %s of %s: %s", item.kind, tweet.url, describe(exc))
         text = await expand_text(tweet.text, tweet.url_hints, client)
-        return Prepared(media=media, messages=build_messages(tweet.display_name, text, tweet.author, tweet.id))
+        if tweet.is_retweet:
+            text = f"RT @{tweet.author}: {text}"  # same as FeedReaderBot; the link below goes to the original post
+        return Prepared(media=media, messages=build_messages(tweet.header_name, text, tweet.author, tweet.id))
 
     async def _deliver(self, chat_id: int, prepared: Prepared) -> int:
         """Send one prepared tweet. Returns the chat id that was used (it changes on group migration)."""

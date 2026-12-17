@@ -43,10 +43,16 @@ class Tweet:
     url_hints: dict = field(default_factory=dict)
     is_retweet: bool = False
     truncated: bool = False
+    reposter_name: str = ""  # display name of the monitored account when this is a repost
 
     @property
     def url(self) -> str:
         return f"https://x.com/{self.author}/status/{self.id}"
+
+    @property
+    def header_name(self) -> str:
+        """Name shown in bold: the account that posted it, which for a repost is the reposting account."""
+        return self.reposter_name if self.is_retweet and self.reposter_name else self.display_name
 
 
 # Runs inside the page. Emoji images become their alt text, t.co anchors keep the t.co link
@@ -130,6 +136,14 @@ EXTRACT_JS = r"""
 """
 
 
+def _reposter(context: str) -> str:
+    """'Genshin Impact reposted' gives 'Genshin Impact'; empty when the label carries no name."""
+    name = (context or "").strip()
+    if name.lower().endswith("reposted"):
+        name = name[: -len("reposted")].strip()
+    return name
+
+
 def reject_reason(item: dict, profile: str) -> str | None:
     """Why an extracted article must not be posted, or None when it is fine."""
     context = (item.get("context") or "").strip()
@@ -160,6 +174,7 @@ def to_tweet(item: dict, profile: str) -> Tweet | None:
         url_hints=dict(item.get("hints") or {}),
         is_retweet=is_retweet,
         truncated=bool(item.get("truncated")),
+        reposter_name=_reposter(item.get("context")) if is_retweet else "",
     )
 
 
@@ -400,6 +415,10 @@ class XScraper:
             if not found:
                 captured["raw"] = json.dumps(raw_items, ensure_ascii=False, indent=1)[:60000]
                 await _dump(page, username, api_errors, captured)
+            own_name = next((t.display_name for t in found.values() if not t.is_retweet), username)
+            for t in found.values():
+                if t.is_retweet and not t.reposter_name:
+                    t.reposter_name = own_name
             return list(found.values())[:limit]
         finally:
             await page.close()
