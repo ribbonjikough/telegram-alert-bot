@@ -44,6 +44,10 @@ class Tweet:
     is_retweet: bool = False
     truncated: bool = False
     reposter_name: str = ""  # display name of the monitored account when this is a repost
+    sort_id: str = ""
+
+    def __post_init__(self) -> None:
+        self.sort_id = self.sort_id or self.id
 
     @property
     def url(self) -> str:
@@ -175,7 +179,31 @@ def to_tweet(item: dict, profile: str) -> Tweet | None:
         is_retweet=is_retweet,
         truncated=bool(item.get("truncated")),
         reposter_name=_reposter(item.get("context")) if is_retweet else "",
+        sort_id=item.get("sort_id") or item["id"],
     )
+
+
+def _sort_id_value(sort_id, fallback) -> int:
+    try:
+        return int(sort_id)
+    except (TypeError, ValueError):
+        try:
+            return int(fallback)
+        except (TypeError, ValueError):
+            return 0
+
+
+def _tweet_sort_key(tweet: Tweet) -> int:
+    return _sort_id_value(tweet.sort_id, tweet.id)
+
+
+def _ordered_tweets(tweets, limit: int) -> list[Tweet]:
+    unique: dict[str, Tweet] = {}
+    for tweet in tweets:
+        current = unique.get(tweet.id)
+        if current is None or _tweet_sort_key(tweet) > _tweet_sort_key(current):
+            unique[tweet.id] = tweet
+    return sorted(unique.values(), key=_tweet_sort_key, reverse=True)[:limit]
 
 
 PROBE_JS = r"""
@@ -229,7 +257,10 @@ async def _keep_body(resp, parsed_items: dict[str, dict], captured: dict) -> Non
         return
     try:
         for item in parse_timeline(json.loads(text)):
-            parsed_items.setdefault(item["id"], item)
+            current = parsed_items.get(item["id"])
+            if current is None or _sort_id_value(item.get("sort_id"), item["id"]) > \
+                    _sort_id_value(current.get("sort_id"), current["id"]):
+                parsed_items[item["id"]] = item
     except (ValueError, TypeError, AttributeError, KeyError):
         return
 
@@ -398,16 +429,19 @@ class XScraper:
             for _ in range(MAX_SCROLLS):
                 fresh_raw = False
                 for item in (json_items() or await page.evaluate(EXTRACT_JS)):
-                    if item["id"] not in raw_seen:
+                    is_new = item["id"] not in raw_seen
+                    if is_new:
                         raw_seen.add(item["id"])
                         fresh_raw = True
                         raw_items.append(item)
-                        tweet = to_tweet(item, username)
-                        if tweet:
+                    tweet = to_tweet(item, username)
+                    if tweet:
+                        current = found.get(tweet.id)
+                        if current is None or _tweet_sort_key(tweet) > _tweet_sort_key(current):
                             found[tweet.id] = tweet
-                        else:
-                            why = reject_reason(item, username)
-                            reasons[why] = reasons.get(why, 0) + 1
+                    elif is_new:
+                        why = reject_reason(item, username)
+                        reasons[why] = reasons.get(why, 0) + 1
                 if len(found) >= limit:
                     break
                 stalls = 0 if fresh_raw else stalls + 1
@@ -424,7 +458,7 @@ class XScraper:
             for t in found.values():
                 if t.is_retweet and not t.reposter_name:
                     t.reposter_name = own_name
-            return list(found.values())[:limit]
+            return _ordered_tweets(found.values(), limit)
         finally:
             page.remove_listener("response", on_response)
             try:

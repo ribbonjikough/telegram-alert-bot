@@ -40,10 +40,12 @@ def _item(result, pinned: bool) -> dict | None:
     result = _unwrap(result)
     if not isinstance(result, dict):
         return None
-    reposted = ((result.get("legacy") or {}).get("retweeted_status_result") or {}).get("result")
+    wrapper_legacy = result.get("legacy") or {}
+    reposted = (wrapper_legacy.get("retweeted_status_result") or {}).get("result")
     source = _unwrap(reposted) if reposted else result
     legacy = source.get("legacy") or {}
     tweet_id = source.get("rest_id") or legacy.get("id_str")
+    sort_id = (result.get("rest_id") or wrapper_legacy.get("id_str")) if reposted else tweet_id
     author, name = _user(source)
     if not tweet_id or not author:
         return None
@@ -73,6 +75,7 @@ def _item(result, pinned: bool) -> dict | None:
         context = ""
     return {
         "id": str(tweet_id),
+        "sort_id": str(sort_id or tweet_id),
         "author": author,
         "displayName": name or author,
         "text": html.unescape(text).strip(),

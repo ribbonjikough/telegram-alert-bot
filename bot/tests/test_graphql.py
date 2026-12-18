@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from bot.src.graphql import parse_timeline
-from bot.src.scraper import to_tweet
+from bot.src.scraper import _ordered_tweets, to_tweet
 
 
 def tweet(rest_id, text, screen="Acme", name="Acme Inc", legacy_extra=None, new_user=False, **extra):
@@ -48,9 +48,29 @@ class ParseTimeline(unittest.TestCase):
         original = tweet("7", "original text", screen="Other", name="Other Name")
         wrapper = tweet("8", "RT @Other: original text", legacy_extra={"retweeted_status_result": {"result": original}})
         item = parse_timeline(response([entry(wrapper)]))[0]
-        self.assertEqual((item["id"], item["author"], item["displayName"], item["context"]),
-                         ("7", "Other", "Other Name", "reposted"))
-        self.assertTrue(to_tweet(item, "Acme").is_retweet)
+        self.assertEqual((item["id"], item["sort_id"], item["author"], item["displayName"], item["context"]),
+                         ("7", "8", "Other", "Other Name", "reposted"))
+        repost = to_tweet(item, "Acme")
+        self.assertTrue(repost.is_retweet)
+        self.assertEqual(repost.url, "https://x.com/Other/status/7")
+
+    def test_out_of_order_responses_are_sorted_before_limiting(self):
+        older = parse_timeline(response([entry(tweet("100", "older"))]))
+        newer = parse_timeline(response([entry(tweet("300", "newer"))]))
+        tweets = [to_tweet(item, "Acme") for item in older + newer]
+        self.assertEqual([t.id for t in _ordered_tweets(tweets, 1)], ["300"])
+
+    def test_fresh_repost_sorts_by_wrapper_id_and_deduplicates_original(self):
+        original = tweet("100", "reposted text", screen="Other")
+        repost = tweet("300", "RT @Other: reposted text",
+                       legacy_extra={"retweeted_status_result": {"result": original}})
+        older_post = tweet("200", "older post")
+        items = parse_timeline(response([entry(older_post), entry(repost), entry(repost, "tweet-2")]))
+        tweets = [to_tweet(item, "Acme") for item in items]
+        ordered = _ordered_tweets(tweets, 10)
+        self.assertEqual([t.id for t in ordered], ["100", "200"])
+        self.assertEqual([t.sort_id for t in ordered], ["300", "200"])
+        self.assertTrue(ordered[0].is_retweet)
 
     def test_pinned_repost_is_dropped_when_skipping_pinned(self):
         original = tweet("7", "original text", screen="Other", name="Other Name")
