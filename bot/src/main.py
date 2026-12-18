@@ -74,7 +74,13 @@ def main() -> None:
         sys.exit(1)
     app.job_queue.run_repeating(scheduled_check, interval=settings.check_interval,
                                 first=FIRST_CHECK_DELAY_SECONDS, name="check")
-    app.run_polling(allowed_updates=["message", "callback_query", "my_chat_member"])
+    try:
+        app.run_polling(allowed_updates=["message", "callback_query", "my_chat_member"])
+    except KeyboardInterrupt:
+        # On Windows Ctrl+C can reach us while python-telegram-bot is already shutting down.
+        # That is a normal way to stop the bot, so it is not reported as an error.
+        log.info("Stopped with Ctrl+C")
+    sys.exit(0)
 
 
 if __name__ == "__main__":
