@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from bot.src.graphql import parse_timeline
 from bot.src.scraper import to_tweet
@@ -50,6 +51,14 @@ class ParseTimeline(unittest.TestCase):
         self.assertEqual((item["id"], item["author"], item["displayName"], item["context"]),
                          ("7", "Other", "Other Name", "reposted"))
         self.assertTrue(to_tweet(item, "Acme").is_retweet)
+
+    def test_pinned_repost_is_dropped_when_skipping_pinned(self):
+        original = tweet("7", "original text", screen="Other", name="Other Name")
+        wrapper = tweet("8", "RT @Other: original text", legacy_extra={"retweeted_status_result": {"result": original}})
+        item = parse_timeline(response([], pin=entry(wrapper)))[0]
+        self.assertEqual(item["context"], "Pinned reposted")
+        with patch("bot.src.scraper.SKIP_PINNED", True):
+            self.assertIsNone(to_tweet(item, "Acme"))
 
     def test_visibility_wrapper_new_user_schema_and_long_text(self):
         inner = tweet("9", "short", new_user=True,

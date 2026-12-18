@@ -63,7 +63,14 @@ def _item(result, pinned: bool) -> dict | None:
     for url in set(strip):  # media and quote links are shown as attachments, not as text
         text = text.replace(url, "")
 
-    context = "reposted" if reposted else ("Pinned" if pinned else "")
+    if pinned and reposted:
+        context = "Pinned reposted"
+    elif pinned:
+        context = "Pinned"
+    elif reposted:
+        context = "reposted"
+    else:
+        context = ""
     return {
         "id": str(tweet_id),
         "author": author,
