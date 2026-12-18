@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
-from telegram import LinkPreviewOptions
+from telegram import LinkPreviewOptions, ReplyParameters
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
@@ -69,7 +69,7 @@ async def tg_call(factory, attempts: int = 4):
             delay *= 2
 
 
-async def _send_file(bot, chat_id: int, kind: str, path: Path) -> None:
+async def _send_file(bot, chat_id: int, kind: str, path: Path):
     async def go():
         with open(path, "rb") as fh:
             if kind == "photo":
@@ -78,20 +78,30 @@ async def _send_file(bot, chat_id: int, kind: str, path: Path) -> None:
                 return await bot.send_video(chat_id, fh, supports_streaming=True, **UPLOAD_TIMEOUTS)
             return await bot.send_document(chat_id, fh, **UPLOAD_TIMEOUTS)
 
-    await tg_call(go)
+    return await tg_call(go)
 
 
 async def send_prepared(bot, chat_id: int, prepared: Prepared) -> None:
-    """Media as single messages in order, then the text. A media file Telegram rejects is skipped."""
+    """Media as single messages in order, then the text.
+
+    The first text message is a Telegram reply to the media message sent right before it (like
+    FeedReaderBot); further text messages of a long tweet are plain messages. A media file Telegram
+    rejects is retried as a document, then skipped.
+    """
+    reply_to = None
     for kind, path in prepared.media:
+        sent = None
         try:
-            await _send_file(bot, chat_id, kind, path)
+            sent = await _send_file(bot, chat_id, kind, path)
         except BadRequest as exc:
             log.warning("Telegram rejected a %s (%s); retrying it as a document", kind, exc)
             try:
-                await _send_file(bot, chat_id, "document", path)
+                sent = await _send_file(bot, chat_id, "document", path)
             except BadRequest as exc2:
                 log.warning("Telegram rejected the document too (%s); skipping this media file", exc2)
-    for body in prepared.messages:
-        await tg_call(lambda b=body: bot.send_message(
-            chat_id, b, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW))
+        if sent is not None:
+            reply_to = sent.message_id
+    for index, body in enumerate(prepared.messages):
+        reply = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if (index == 0 and reply_to) else None
+        await tg_call(lambda b=body, r=reply: bot.send_message(
+            chat_id, b, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW, reply_parameters=r))

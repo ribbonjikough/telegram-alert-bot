@@ -75,7 +75,7 @@ def build_messages(display_name: str, text: str, author: str, tweet_id: str) -> 
     """
     esc = lambda s: html.escape(s, quote=False)  # noqa: E731
     name = f"<b>{esc(display_name)}</b>"
-    link = f'<a href="https://x.com/{author}/status/{tweet_id}">tweet</a>'
+    link = f'<a href="https://x.com/{html.escape(author)}/status/{html.escape(tweet_id)}">tweet</a>'
     chunks = _split(text, CHUNK_LIMIT) if text else [""]
     last = len(chunks) - 1
     messages = []
@@ -89,3 +89,19 @@ def build_messages(display_name: str, text: str, author: str, tweet_id: str) -> 
             lines.append(link)
         messages.append("\n".join(lines))
     return messages
+
+
+def handle_of(sub) -> str:
+    """The account name as typed when it was added, taken from the stored URL."""
+    return sub["twitter_url"].rstrip("/").rsplit("/", 1)[-1]
+
+
+def build_list_text(title: str, subs: list) -> str:
+    """HTML text of /list. Every dynamic value is escaped and the hint uses &lt; and &gt; on purpose."""
+    esc = html.escape
+    lines = [f"Number of subscriptions: {len(subs)} (account: {esc(title)})", ""]
+    for i, sub in enumerate(subs, 1):
+        lines.append(f'{i}. <a href="{esc(sub["twitter_url"])}">{esc(handle_of(sub))} (Twitter) </a>')
+    if not subs:
+        lines.append("Nothing yet. Use /add &lt;link or @handle&gt;.")
+    return "\n".join(lines)

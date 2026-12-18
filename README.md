@@ -8,14 +8,16 @@ only by one allowed user.
 
 - Subscribe a private chat, group or channel to any number of X accounts
 - Hourly check (configurable) plus a manual `/check`
-- Images and videos are sent as single messages, followed by one text message:
+- Images and videos are sent as single messages, followed by one text message that is a Telegram reply to the last
+  media message (when a long tweet is split, only the first text message is a reply):
 
   ```
   <b>Display Name</b>
   tweet text with hashtags and links
   <a href="https://x.com/user/status/123">tweet</a>
   ```
-- Retweets and quote tweets are forwarded, replies and the pinned post are skipped
+- Retweets and quote tweets are forwarded, replies and the pinned post are skipped. A repost is headed with the
+  monitored account's name and starts with `RT @original:`, like FeedReaderBot
 - t.co links are expanded to the real URL (kept as t.co when the real URL is longer than 100 characters)
 - Long tweets are split into several messages
 - Persistent deduplication in SQLite, so a restart never reposts
@@ -27,7 +29,7 @@ only by one allowed user.
 - Python 3.12
 - A bot token from @BotFather
 - Your numeric Telegram user id
-- A cookie export from a logged-in x.com session (see `docs/cookies.md`)
+- A cookie export from a logged-in x.com session, saved as `cookies.txt` or `cookies.json` (see `docs/cookies.md`)
 
 ## Setup
 
@@ -72,7 +74,7 @@ Edit `.env`:
 | `TELEGRAM_BOT_TOKEN` | token from @BotFather |
 | `ALLOWED_USER_ID` | your numeric Telegram id, the only user allowed to use the bot |
 | `CHECK_INTERVAL_SECONDS` | seconds between checks, default 3600, minimum 60 |
-| `COOKIES_FILE_PATH` | cookie file, JSON or Netscape, default `cookies.json` |
+| `COOKIES_FILE_PATH` | cookie file, JSON or Netscape, default `cookies.txt`; `cookies.json` is tried too if the first has no cookies |
 | `DB_PATH` | SQLite file, default `bot_memory.db` |
 
 Reminder: `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_ID` ship as placeholders. The bot refuses to start until you
@@ -87,7 +89,7 @@ Constants that are not in `.env` (scrape depth, first-run count, pinned handling
 python -m bot.src.main
 ```
 
-The first scheduled check runs 60 seconds after startup, then every `CHECK_INTERVAL_SECONDS`. Stop with Ctrl+C.
+A check runs 5 seconds after startup (it reads the latest 15 posts of every account), then every `CHECK_INTERVAL_SECONDS`. Stop with Ctrl+C.
 Run only one instance per token; a second one causes a 409 Conflict.
 
 ## Using the bot
@@ -154,5 +156,5 @@ to debug cookies or X layout changes.
 ## Known limits
 
 - Scraping X is fragile. If X changes its page layout, `EXTRACT_JS` in `bot/src/scraper.py` is the place to fix.
-- A reposted tweet is shown with the original author's name and link, as the layout has no retweet label.
+- A repost is shown like FeedReaderBot: the monitored account's name, `RT @original: text`, and a link to the original post.
 - The scraper reads English labels ("Pinned", "Replying to"), so keep the cookie account's language on English.

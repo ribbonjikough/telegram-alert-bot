@@ -90,6 +90,31 @@ def load_cookies(path: Path) -> list[dict]:
     return _from_netscape(text)
 
 
+def load_cookies_auto(configured: Path) -> tuple[list[dict], Path | None]:
+    """Try the configured file, then cookies.txt and cookies.json next to it. First one with cookies wins.
+
+    Returns (cookies, file_used). A file that exists but is broken is skipped with its error remembered;
+    the error is raised only when no other candidate works.
+    """
+    configured = Path(configured)
+    candidates = []
+    for path in (configured, configured.with_name("cookies.txt"), configured.with_name("cookies.json")):
+        if path not in candidates:
+            candidates.append(path)
+    first_error = None
+    for path in candidates:
+        try:
+            cookies = load_cookies(path)
+        except CookieError as exc:
+            first_error = first_error or exc
+            continue
+        if cookies:
+            return cookies, path
+    if first_error:
+        raise first_error
+    return [], None
+
+
 def has_session(cookies: list[dict]) -> bool:
     return any(c["name"] == "auth_token" for c in cookies)
 

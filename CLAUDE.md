@@ -34,7 +34,11 @@ Guidance for Claude (and other agents) working in this repository.
 ## Behaviour decided with the owner
 
 - Keep emojis that appear inside scraped tweet text.
-- Forward retweets and quote tweets, skip replies, skip the pinned post (`SKIP_PINNED` in config).
+- Skip the pinned post (`SKIP_PINNED` in config). Forward retweets and quote tweets, skip replies.
+- A repost is headed with the monitored account's name, its text starts with `RT @original:`, and the `tweet` link
+  goes to the original post.
+- The first text message is a Telegram reply to the last media message; further messages of a split tweet are not.
+- Posts are ordered newest first by `sort_id`: repost time when X's timeline data is used, page position otherwise.
 - Expand t.co links, but keep the t.co link when the expanded URL is longer than 100 characters.
 - Split long tweets into several messages. Name is in the first message, the tweet link in the last.
 - First check of a new account for a destination posts the latest 10 and marks the rest of the 15 scraped as seen.

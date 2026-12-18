@@ -11,7 +11,7 @@ import httpx
 from telegram.error import ChatMigrated, InvalidToken, TelegramError
 
 from bot.src.config import (ACCOUNT_DELAY_SECONDS, ERROR_NOTIFY_COOLDOWN, FIRST_RUN_POST_COUNT, Settings)
-from bot.src.cookies import CookieError, has_session, load_cookies, write_netscape
+from bot.src.cookies import CookieError, has_session, load_cookies_auto, write_netscape
 from bot.src.db import Database
 from bot.src.formatter import build_messages, expand_text
 from bot.src.media import MediaError, MediaTooLarge, download, resolve_media
@@ -59,14 +59,17 @@ class Checker:
             return
 
         try:
-            cookies = load_cookies(self.settings.cookies_path)
+            cookies, used = load_cookies_auto(self.settings.cookies_path)
+            if used:
+                log.info("Using cookies from %s", used)
         except CookieError as exc:
             log.error("Cookie file problem: %s", exc)
             await self.notifier.send(f"<b>Cookie file problem</b>\n{html.escape(str(exc))}",
                                      key="cookies", cooldown=ERROR_NOTIFY_COOLDOWN, with_log_tail=True)
             cookies = []
         if not cookies:
-            log.warning("No cookies loaded from %s; X will probably ask for a login", self.settings.cookies_path)
+            log.warning("No cookies found (looked for %s, cookies.txt and cookies.json); X will probably ask for a login",
+                        self.settings.cookies_path.name)
         elif not has_session(cookies):
             log.warning("The cookie file has no auth_token cookie; the session is probably not logged in")
 
@@ -172,7 +175,9 @@ class Checker:
             except (MediaError, httpx.HTTPError, OSError) as exc:
                 log.warning("Could not download a %s of %s: %s", item.kind, tweet.url, describe(exc))
         text = await expand_text(tweet.text, tweet.url_hints, client)
-        return Prepared(media=media, messages=build_messages(tweet.display_name, text, tweet.author, tweet.id))
+        if tweet.is_retweet:
+            text = f"RT @{tweet.author}: {text}"  # same as FeedReaderBot; the link below goes to the original post
+        return Prepared(media=media, messages=build_messages(tweet.header_name, text, tweet.author, tweet.id))
 
     async def _deliver(self, chat_id: int, prepared: Prepared) -> int:
         """Send one prepared tweet. Returns the chat id that was used (it changes on group migration)."""

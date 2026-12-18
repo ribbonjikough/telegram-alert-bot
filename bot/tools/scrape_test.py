@@ -16,15 +16,15 @@ import httpx
 from dotenv import load_dotenv
 
 from bot.src.config import ROOT, resolve_path
-from bot.src.cookies import has_session, load_cookies, write_netscape
+from bot.src.cookies import has_session, load_cookies_auto, write_netscape
 from bot.src.logging_setup import setup_logging
 from bot.src.media import resolve_media
 from bot.src.scraper import XScraper
 
 
 async def run(username: str, with_media: bool) -> None:
-    cookies = load_cookies(resolve_path(os.getenv("COOKIES_FILE_PATH", "cookies.json")))
-    print(f"cookies loaded: {len(cookies)}, logged-in session cookie present: {has_session(cookies)}")
+    cookies, used = load_cookies_auto(resolve_path(os.getenv("COOKIES_FILE_PATH", "cookies.txt")))
+    print(f"cookies loaded: {len(cookies)} from {used}, logged-in session cookie present: {has_session(cookies)}")
     async with XScraper(cookies) as scraper:
         tweets = await scraper.timeline(username)
     print(f"{len(tweets)} tweets found for @{username}")

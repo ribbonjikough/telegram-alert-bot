@@ -8,5 +8,5 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m playwright install chromium
 
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-Write-Host "Done. Edit .env (TELEGRAM_BOT_TOKEN and ALLOWED_USER_ID), put cookies.json next to it, then run:"
+Write-Host "Done. Edit .env (TELEGRAM_BOT_TOKEN and ALLOWED_USER_ID), put cookies.txt next to it, then run:"
 Write-Host "  .\.venv\Scripts\Activate.ps1; python -m bot.src.main"

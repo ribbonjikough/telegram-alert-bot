@@ -14,7 +14,7 @@ FIRST_RUN_POST_COUNT = 10      # first check of a new account posts only this ma
 SKIP_PINNED = True             # flip to False to treat the pinned post like any other post
 MAX_EXPANDED_URL_LEN = 100     # longer expanded links fall back to the t.co link
 ACCOUNT_DELAY_SECONDS = 3      # pause between two accounts to stay polite to X
-FIRST_CHECK_DELAY_SECONDS = 60 # first scheduled check after startup
+FIRST_CHECK_DELAY_SECONDS = 5  # the first check runs right after startup, then every interval
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # Telegram bot upload limit
 CHUNK_LIMIT = 3800             # per-message text budget, margin under Telegram's 4096 limit
 ERROR_NOTIFY_COOLDOWN = 6 * 3600     # same scrape error is sent to the owner at most this often
@@ -65,6 +65,6 @@ def load_settings() -> Settings:
         token=token,
         allowed_user_id=allowed,
         check_interval=interval,
-        cookies_path=resolve_path(os.getenv("COOKIES_FILE_PATH", "cookies.json")),
+        cookies_path=resolve_path(os.getenv("COOKIES_FILE_PATH", "cookies.txt")),
         db_path=resolve_path(os.getenv("DB_PATH", "bot_memory.db")),
     )
