@@ -1,8 +1,10 @@
+import asyncio
+import json
 import unittest
 from unittest.mock import patch
 
 from bot.src.graphql import parse_timeline
-from bot.src.scraper import _ordered_tweets, to_tweet
+from bot.src.scraper import _keep_body, _ordered_tweets, to_tweet
 
 
 def tweet(rest_id, text, screen="Acme", name="Acme Inc", legacy_extra=None, new_user=False, **extra):
@@ -65,8 +67,22 @@ class ParseTimeline(unittest.TestCase):
         repost = tweet("300", "RT @Other: reposted text",
                        legacy_extra={"retweeted_status_result": {"result": original}})
         older_post = tweet("200", "older post")
-        items = parse_timeline(response([entry(older_post), entry(repost), entry(repost, "tweet-2")]))
-        tweets = [to_tweet(item, "Acme") for item in items]
+
+        class FakeResponse:
+            def __init__(self, data):
+                self.data = data
+
+            async def text(self):
+                return json.dumps(self.data)
+
+        parsed_items = {}
+
+        async def collect_responses():
+            await _keep_body(FakeResponse(response([entry(original), entry(older_post)])), parsed_items, {})
+            await _keep_body(FakeResponse(response([entry(repost), entry(repost, "tweet-2")])), parsed_items, {})
+
+        asyncio.run(collect_responses())
+        tweets = [to_tweet(item, "Acme") for item in parsed_items.values()]
         ordered = _ordered_tweets(tweets, 10)
         self.assertEqual([t.id for t in ordered], ["100", "200"])
         self.assertEqual([t.sort_id for t in ordered], ["300", "200"])
