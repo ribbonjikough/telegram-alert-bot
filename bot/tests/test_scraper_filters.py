@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from bot.src.scraper import _keep_body, to_tweet
+from bot.src.scraper import _keep_body, _ordered_tweets, to_tweet
 
 
 def item(**over):
@@ -39,6 +39,16 @@ class ToTweet(unittest.TestCase):
         self.assertEqual((t.is_retweet, t.reposter_name, t.header_name), (True, "Acme Inc", "Acme Inc"))
         self.assertEqual(to_tweet(item(), "Acme").header_name, "Acme Inc")
         self.assertEqual(to_tweet(item(author="Other", context="reposted"), "Acme").reposter_name, "")
+
+
+class PageOrder(unittest.TestCase):
+    def test_sort_ids_from_page_position_keep_the_timeline_order(self):
+        # A fresh repost of an old post (small id) must stay first, as it is on the page.
+        items = [item(id="500", author="Other", context="reposted", sort_id=str(10**12)),
+                 item(id="900", sort_id=str(10**12 - 1)), item(id="800", sort_id=str(10**12 - 2))]
+        tweets = [to_tweet(i, "Acme") for i in items]
+        self.assertEqual([t.id for t in _ordered_tweets(tweets, 3)], ["500", "900", "800"])
+        self.assertEqual([t.id for t in _ordered_tweets(tweets, 2)], ["500", "900"])
 
 
 class KeepBody(unittest.IsolatedAsyncioTestCase):

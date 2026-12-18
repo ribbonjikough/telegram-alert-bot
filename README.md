@@ -8,14 +8,16 @@ only by one allowed user.
 
 - Subscribe a private chat, group or channel to any number of X accounts
 - Hourly check (configurable) plus a manual `/check`
-- Images and videos are sent as single messages, followed by one text message:
+- Images and videos are sent as single messages, followed by one text message that is a Telegram reply to the last
+  media message (when a long tweet is split, only the first text message is a reply):
 
   ```
   <b>Display Name</b>
   tweet text with hashtags and links
   <a href="https://x.com/user/status/123">tweet</a>
   ```
-- Retweets and quote tweets are forwarded, replies and the pinned post are skipped
+- Retweets and quote tweets are forwarded, replies and the pinned post are skipped. A repost is headed with the
+  monitored account's name and starts with `RT @original:`, like FeedReaderBot
 - t.co links are expanded to the real URL (kept as t.co when the real URL is longer than 100 characters)
 - Long tweets are split into several messages
 - Persistent deduplication in SQLite, so a restart never reposts
@@ -154,5 +156,5 @@ to debug cookies or X layout changes.
 ## Known limits
 
 - Scraping X is fragile. If X changes its page layout, `EXTRACT_JS` in `bot/src/scraper.py` is the place to fix.
-- A reposted tweet is shown with the original author's name and link, as the layout has no retweet label.
+- A repost is shown like FeedReaderBot: the monitored account's name, `RT @original: text`, and a link to the original post.
 - The scraper reads English labels ("Pinned", "Replying to"), so keep the cookie account's language on English.

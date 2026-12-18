@@ -1,6 +1,7 @@
 """Entry point: python -m bot.src.main"""
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 
@@ -29,7 +30,20 @@ COMMANDS = [
 ]
 
 
+def _ignore_connection_reset(loop, context: dict) -> None:
+    """Windows' proactor loop logs WinError 10053 or 10054 when a peer closes a socket first, for example an
+    HTTP connection at the end of a check. It is harmless, so only that case is hidden; everything else is
+    reported as usual."""
+    exc = context.get("exception")
+    if isinstance(exc, (ConnectionAbortedError, ConnectionResetError)) and \
+            "_call_connection_lost" in str(context.get("message", "")):
+        log.debug("Ignored a closed connection: %s", exc)
+        return
+    loop.default_exception_handler(context)
+
+
 async def post_init(app: Application) -> None:
+    asyncio.get_running_loop().set_exception_handler(_ignore_connection_reset)
     settings = app.bot_data["settings"]
     db = Database(settings.db_path)
     await db.connect()

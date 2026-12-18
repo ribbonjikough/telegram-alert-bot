@@ -11,5 +11,5 @@ python3.12 -m venv .venv
 if [ ! -f .env ]; then
     cp .env.example .env
 fi
-echo "Done. Edit .env (TELEGRAM_BOT_TOKEN and ALLOWED_USER_ID), put cookies.json next to it, then run:"
+echo "Done. Edit .env (TELEGRAM_BOT_TOKEN and ALLOWED_USER_ID), put cookies.txt next to it, then run:"
 echo "  source .venv/bin/activate && python -m bot.src.main"

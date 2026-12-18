@@ -18,6 +18,7 @@ TIMELINE_TIMEOUT_MS = 45_000
 SCROLL_PAUSE_MS = 1_500
 MAX_SCROLLS = 12
 MAX_STALLS = 3
+PAGE_ORDER_BASE = 10**12  # sort ids for posts read from the page, counted down so the page order is kept
 BLOCKED_RESOURCES = {"media"}  # videos are fetched separately; images and fonts must load or X may render a blank page
 ARTICLE = 'article a[href*="/status/"]'  # a post is ready once its permalink exists
 
@@ -425,10 +426,19 @@ class XScraper:
             raw_items: list = []
             reasons: dict = {}
             raw_seen: set[str] = set()
+            page_order: dict[str, str] = {}  # the page has no sort ids of its own
             stalls = 0
             for _ in range(MAX_SCROLLS):
                 fresh_raw = False
-                for item in (json_items() or await page.evaluate(EXTRACT_JS)):
+                items = json_items()
+                from_json = bool(items)
+                if not from_json:
+                    items = await page.evaluate(EXTRACT_JS)
+                for item in items:
+                    if not from_json:
+                        # The page already lists posts newest first, reposts included. Keep that order instead of
+                        # sorting by tweet id, which would push a fresh repost of an old post to the end.
+                        item["sort_id"] = page_order.setdefault(item["id"], str(PAGE_ORDER_BASE - len(page_order)))
                     is_new = item["id"] not in raw_seen
                     if is_new:
                         raw_seen.add(item["id"])
