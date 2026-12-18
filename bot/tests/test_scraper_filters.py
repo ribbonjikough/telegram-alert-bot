@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from bot.src.scraper import to_tweet
+from bot.src.scraper import _keep_body, to_tweet
 
 
 def item(**over):
@@ -38,6 +39,30 @@ class ToTweet(unittest.TestCase):
         self.assertEqual((t.is_retweet, t.reposter_name, t.header_name), (True, "Acme Inc", "Acme Inc"))
         self.assertEqual(to_tweet(item(), "Acme").header_name, "Acme Inc")
         self.assertEqual(to_tweet(item(author="Other", context="reposted"), "Acme").reposter_name, "")
+
+
+class KeepBody(unittest.IsolatedAsyncioTestCase):
+    async def test_parses_once_deduplicates_and_keeps_one_capped_sample(self):
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            async def text(self):
+                return self.body
+
+        first = item(id="1")
+        second = item(id="2")
+        first_body = '{"full_text":"first"}' + " " * 70_000
+        second_body = '{"full_text":"second"}'
+        parsed_items = {}
+        captured = {}
+        with patch("bot.src.scraper.parse_timeline", side_effect=[[first], [first, second]]) as parser:
+            await _keep_body(Response(first_body), parsed_items, captured)
+            await _keep_body(Response(second_body), parsed_items, captured)
+
+        self.assertEqual(parsed_items, {"1": first, "2": second})
+        self.assertEqual(captured, {"sample": first_body[:60_000]})
+        self.assertEqual(parser.call_count, 2)
 
 
 if __name__ == "__main__":

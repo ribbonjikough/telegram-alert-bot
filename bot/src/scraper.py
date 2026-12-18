@@ -218,13 +218,20 @@ PROBE_JS = r"""
 """
 
 
-async def _keep_body(resp, bodies: list) -> None:
+async def _keep_body(resp, parsed_items: dict[str, dict], captured: dict) -> None:
     try:
         text = await resp.text()
     except Exception:  # noqa: BLE001
         return
-    if len(text) < 5_000_000:
-        bodies.append(text)
+    if not captured.get("sample") and "full_text" in text:
+        captured["sample"] = text[:60_000]
+    if len(text) >= 5_000_000:
+        return
+    try:
+        for item in parse_timeline(json.loads(text)):
+            parsed_items.setdefault(item["id"], item)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return
 
 
 async def _dump(page, username: str, api_errors: list, captured: dict) -> None:
@@ -247,7 +254,7 @@ async def _dump(page, username: str, api_errors: list, captured: dict) -> None:
         (folder / f"{username}.txt").write_text(
             f"url: {page.url}\ntitle: {title}\nevents:\n" + "\n".join(api_errors)
             + f"\n\ndom probe:\n{probe}\n\npage text:\n{body}\n", encoding="utf-8")
-        sample = next((b for b in captured.get("bodies", []) if "full_text" in b), "")
+        sample = captured.get("sample", "")
         if sample:
             (folder / f"{username}_usertweets.json").write_text(sample, encoding="utf-8")
         if captured.get("raw"):
@@ -337,19 +344,27 @@ class XScraper:
         """Recent posts of one account, newest first in timeline order."""
         page = await self._context.new_page()
         api_errors: list = []
-        bodies: list = []
-        captured: dict = {"bodies": bodies}
+        parsed_items: dict[str, dict] = {}
+        captured: dict = {}
+        pending: set[asyncio.Task] = set()
 
         def note(kind: str, text: str) -> None:
             if len(api_errors) < 40:
                 api_errors.append(f"{kind}: {text[:200]}")
+
+        def body_done(task: asyncio.Task) -> None:
+            pending.discard(task)
+            with suppress(asyncio.CancelledError):
+                task.exception()
 
         def on_response(resp) -> None:
             if resp.status >= 400:
                 note(f"http {resp.status}", resp.url.split("?")[0][-110:])
             if "/i/api/graphql/" in resp.url and resp.status == 200:
                 note("graphql", resp.url.split("?")[0][-60:])
-                asyncio.ensure_future(_keep_body(resp, bodies))
+                task = asyncio.create_task(_keep_body(resp, parsed_items, captured))
+                pending.add(task)
+                task.add_done_callback(body_done)
 
         page.on("response", on_response)
         page.on("console", lambda m: note("console", m.text) if m.type in ("error", "warning") else None)
@@ -357,18 +372,8 @@ class XScraper:
         page.on("requestfailed", lambda r: note("requestfailed", f"{r.url[:120]} {r.failure}"))
 
         def json_items() -> list:
-            """Posts from X's own timeline responses (independent of the page markup), oldest response first."""
-            out, seen = [], set()
-            for body in list(bodies):
-                try:
-                    parsed = parse_timeline(json.loads(body))
-                except (ValueError, TypeError, AttributeError):
-                    continue
-                for item in parsed:
-                    if item["id"] not in seen:
-                        seen.add(item["id"])
-                        out.append(item)
-            return out
+            """Posts parsed from X's own timeline responses (independent of the page markup)."""
+            return list(parsed_items.values())
         try:
             try:
                 await page.goto(f"https://x.com/{username}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
@@ -421,7 +426,12 @@ class XScraper:
                     t.reposter_name = own_name
             return list(found.values())[:limit]
         finally:
-            await page.close()
+            page.remove_listener("response", on_response)
+            try:
+                await page.close()
+            finally:
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
 
     async def fill_full_text(self, tweet: Tweet) -> None:
         """The timeline cuts long posts at 'Show more'; open the post page to get the whole text."""
