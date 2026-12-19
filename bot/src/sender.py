@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
@@ -11,9 +10,12 @@ from telegram import LinkPreviewOptions, ReplyParameters
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
+from bot.src.models import Prepared
+
 log = logging.getLogger(__name__)
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+LINK_PREVIEW_ON = LinkPreviewOptions(is_disabled=False)
 UPLOAD_TIMEOUTS = {"read_timeout": 120, "write_timeout": 120, "connect_timeout": 30, "pool_timeout": 30}
 # BadRequest texts that mean the bot can no longer post in the chat.
 LOST_MARKERS = (
@@ -24,13 +26,6 @@ LOST_MARKERS = (
 
 class DestinationLost(Exception):
     """The bot was removed from the chat, blocked, or lost the right to post there."""
-
-
-@dataclass
-class Prepared:
-    """One tweet ready to send: downloaded media in order, then the text message(s)."""
-    media: list = field(default_factory=list)     # list of (kind, Path)
-    messages: list = field(default_factory=list)  # HTML strings
 
 
 def _seconds(value) -> float:
@@ -101,7 +96,8 @@ async def send_prepared(bot, chat_id: int, prepared: Prepared) -> None:
                 log.warning("Telegram rejected the document too (%s); skipping this media file", exc2)
         if sent is not None:
             reply_to = sent.message_id
+    preview = LINK_PREVIEW_ON if prepared.link_preview else NO_PREVIEW
     for index, body in enumerate(prepared.messages):
         reply = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if (index == 0 and reply_to) else None
         await tg_call(lambda b=body, r=reply: bot.send_message(
-            chat_id, b, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW, reply_parameters=r))
+            chat_id, b, parse_mode=ParseMode.HTML, link_preview_options=preview, reply_parameters=r))

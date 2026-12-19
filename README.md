@@ -6,7 +6,8 @@ only by one allowed user.
 
 ## Features
 
-- Subscribe a private chat, group or channel to any number of X accounts
+- Subscribe a private chat, group or channel to any number of X accounts and Danbooru searches (see
+  [docs/supportedsites.md](docs/supportedsites.md) for the supported sites and how to add one)
 - Hourly check (configurable) plus a manual `/check`
 - Images and videos are sent as single messages, followed by one text message that is a Telegram reply to the last
   media message (when a long tweet is split, only the first text message is a reply):
@@ -76,12 +77,33 @@ Edit `.env`:
 | `CHECK_INTERVAL_SECONDS` | seconds between checks, default 3600, minimum 60 |
 | `COOKIES_FILE_PATH` | cookie file, JSON or Netscape, default `cookies.txt`; `cookies.json` is tried too if the first has no cookies |
 | `DB_PATH` | SQLite file, default `bot_memory.db` |
+| `DANBOORU_USERNAME` | your Danbooru username (needed for Danbooru searches) |
+| `DANBOORU_API_KEY` | your Danbooru API key (needed for Danbooru searches) |
 
 Reminder: `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_ID` ship as placeholders. The bot refuses to start until you
 replace both. Relative paths are resolved from the repository root.
 
 Constants that are not in `.env` (scrape depth, first-run count, pinned handling, URL length limit) live at the top of
 `bot/src/config.py`.
+
+## Danbooru
+
+Danbooru searches use the official JSON API, without a browser. Send a search link to `/add`:
+
+```
+/add https://danbooru.donmai.us/posts?tags=umamusume+swimsuit
+```
+
+- Up to 3 tags per search. Extra parts of the link such as `&z=5` or a trailing `+` are ignored.
+- No rating filter is added, so every rating is posted unless the link itself contains a `rating:` tag. Posting
+  Explicit posts to public groups or channels can break Telegram's rules and get a chat restricted.
+- Pages 1 to 5 (20 posts each) are read on the first check and on every check. New posts are sent oldest first.
+- A static image is sent as one message with a link preview. mp4 and webm posts are downloaded with gallery-dl and
+  sent as video (up to 50 MB); anything else, or a failed download, falls back to the link preview message.
+
+API key: log in to Danbooru, open My Account, generate an API key, then copy it into `DANBOORU_API_KEY` in `.env`
+and put your account name in `DANBOORU_USERNAME`. Reminder: both ship as placeholders; fill them in `.env` before the
+first live check. Without them Danbooru searches are skipped and you get a message in PM.
 
 ## Run
 
@@ -102,7 +124,7 @@ Everything happens in your private chat with the bot.
 | `/group` | shows saved groups plus "-- Configure a new group --", which opens Telegram's group picker |
 | `/channel` | the same for channels |
 | `/group_list` (or `/destinations`) | lists saved destinations with their ids |
-| `/add <link or @handle>` | subscribe the selected chat to one or more accounts |
+| `/add <link or @handle>` | subscribe the selected chat to one or more X accounts or Danbooru search links |
 | `/remove` | shows inline buttons with the selected chat's accounts to remove (or `/remove <link>`) |
 | `/list` | lists the selected chat's subscriptions |
 | `/check` | runs a check right now |
@@ -122,9 +144,10 @@ or demoted, the chat, its subscriptions and its dedup memory are deleted and you
 Example `/list` output:
 
 ```
-Number of subscriptions: 1 (account: Genshin VC)
+Number of subscriptions: 2 (account: Genshin VC)
 
 1. GenshinImpact (Twitter)
+2. umamusume swimsuit (Danbooru)
 ```
 
 ## Logs

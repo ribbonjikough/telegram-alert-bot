@@ -40,16 +40,16 @@ def _kind_from_url(url: str) -> str | None:
     path = urlparse(url).path.lower()
     if path.endswith(".m3u8"):
         return None  # HLS playlists cannot be uploaded as a file
-    if "video.twimg.com" in url or path.endswith(".mp4"):
+    if "video.twimg.com" in url or path.endswith((".mp4", ".webm")):
         return "video"
     return "photo"
 
 
-async def _gallery_dl(tweet_url: str, cookies_txt: Path | None) -> list[MediaItem]:
-    cmd = [sys.executable, "-m", "gallery_dl", "-g"]
+async def _gallery_dl(page_url: str, cookies_txt: Path | None, extra_args: tuple = ()) -> list[MediaItem]:
+    cmd = [sys.executable, "-m", "gallery_dl", "-g", *extra_args]
     if cookies_txt:
         cmd += ["--cookies", str(cookies_txt)]
-    cmd.append(tweet_url)
+    cmd.append(page_url)
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
@@ -72,6 +72,11 @@ async def _gallery_dl(tweet_url: str, cookies_txt: Path | None) -> list[MediaIte
         if kind:
             items.append(MediaItem(kind, url))
     return items
+
+
+async def gallery_dl_media(page_url: str, extra_args: tuple = ()) -> list[MediaItem]:
+    """Direct media URLs of any page gallery-dl supports. Raises MediaError when gallery-dl fails."""
+    return await _gallery_dl(page_url, None, extra_args)
 
 
 async def _fx(host: str, author: str, tweet_id: str, client: httpx.AsyncClient) -> list[MediaItem]:
@@ -109,7 +114,8 @@ async def resolve_media(author: str, tweet_id: str, tweet_url: str, client: http
 
 
 async def download(client: httpx.AsyncClient, item: MediaItem, folder: Path, name: str) -> Path:
-    path = folder / f"{name}{'.mp4' if item.kind == 'video' else '.jpg'}"
+    video_ext = ".webm" if item.url.split("?")[0].lower().endswith(".webm") else ".mp4"
+    path = folder / f"{name}{video_ext if item.kind == 'video' else '.jpg'}"
     size = 0
     async with client.stream("GET", item.url, timeout=60) as resp:
         resp.raise_for_status()

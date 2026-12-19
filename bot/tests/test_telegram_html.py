@@ -66,6 +66,21 @@ class ListText(unittest.TestCase):
                     self.assertEqual(problems(build_list_text(title, subs)), [])
 
 
+class ListTextWithSites(unittest.TestCase):
+    def test_each_row_shows_its_site(self):
+        subs = [sub("https://x.com/GenshinImpact"), sub("https://danbooru.donmai.us/posts?tags=a+b")]
+        labels = {"https://x.com/GenshinImpact": ("GenshinImpact", "Twitter"),
+                  "https://danbooru.donmai.us/posts?tags=a+b": ("a b", "Danbooru")}
+        text = build_list_text("Genshin VC", subs, lambda s: labels[s["twitter_url"]])
+        self.assertEqual(problems(text), [])
+        self.assertIn(">GenshinImpact (Twitter) </a>", text)
+        self.assertIn(">a b (Danbooru) </a>", text)
+
+    def test_special_characters_in_names_and_labels_are_escaped(self):
+        text = build_list_text("G", [sub("https://x.com/a")], lambda s: ("<a & b>", "T&D"))
+        self.assertEqual(problems(text), [])
+
+
 class TweetMessages(unittest.TestCase):
     def test_tweet_text_and_name_are_escaped(self):
         for name in NASTY_TITLES:
