@@ -13,8 +13,9 @@ from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, ChatMemb
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
 from bot.src.config import OWNER_PM_TITLE
-from bot.src.formatter import build_list_text, handle_of, parse_username
+from bot.src.formatter import build_list_text
 from bot.src.sender import DestinationLost, tg_call
+from bot.src.supportedsites import get_site, match_site, supported_labels
 
 log = logging.getLogger(__name__)
 
@@ -24,14 +25,14 @@ KIND_BY_REQUEST = {v: k for k, v in REQUEST_IDS.items()}
 KIND_TYPES = {"group": ("group", "supergroup"), "channel": ("channel",)}
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
-START_TEXT = """Twitter/X feed reader bot.
+START_TEXT = """Feed reader bot for X / Twitter and Danbooru.
 
 Commands (private chat only):
 /group - choose a saved group or configure a new one
 /channel - choose a saved channel or configure a new one
 /group_list - list saved groups and channels (alias: /destinations)
-/add <link or @handle> - subscribe the selected chat to an X account
-/remove - choose an account to unsubscribe (or /remove <link>)
+/add <link or @handle> - subscribe the selected chat to an X account or a Danbooru search
+/remove - choose a subscription to remove (or /remove <link>)
 /list - show the subscriptions of the selected chat
 /check - check all feeds now
 /cancel - go back to this private chat
@@ -41,6 +42,15 @@ How it works: by default feeds go to this private chat. To send feeds to a group
 
 def _db(context):
     return context.bot_data["db"]
+
+
+def _describe(sub) -> tuple[str, str]:
+    """(name, site label) of a stored subscription, for /list and the remove buttons."""
+    try:
+        site = get_site(sub["source"])
+    except KeyError:  # a site that is no longer enabled
+        return sub["twitter_username"], sub["source"]
+    return site.describe(sub["twitter_username"], sub["twitter_url"]), site.label
 
 
 def _type_str(chat_type) -> str:
@@ -143,13 +153,17 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lines = []
     for token in context.args:
         try:
-            name = parse_username(token)
+            matched = match_site(token)
         except ValueError as exc:
             lines.append(f"{token}: {exc}")
             continue
-        added = await db.add_subscription(update.effective_user.id, dest["target_chat_id"], name.lower(),
-                                          f"https://x.com/{name}")
-        lines.append(f"{'Added' if added else 'Already subscribed'}: @{name}")
+        if matched is None:
+            lines.append(f"{token}: not a supported link or @handle. Supported sites: {supported_labels()}")
+            continue
+        site, sub = matched
+        added = await db.add_subscription(update.effective_user.id, dest["target_chat_id"], site.category,
+                                          sub.key, sub.url)
+        lines.append(f"{'Added' if added else 'Already subscribed'} ({site.label}): {site.describe(sub.key, sub.url)}")
     lines.append(f"Selected chat: {dest['title']}")
     await update.message.reply_text("\n".join(lines))
 
@@ -161,34 +175,40 @@ async def cmd_remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         lines = []
         for token in context.args:
             try:
-                name = parse_username(token)
+                matched = match_site(token)
             except ValueError as exc:
                 lines.append(f"{token}: {exc}")
                 continue
-            removed = await db.remove_subscription(chat_id, name.lower())
-            lines.append(f"{'Removed' if removed else 'Not subscribed'}: @{name}")
+            if matched is None:
+                lines.append(f"{token}: not a supported link or @handle. Supported sites: {supported_labels()}")
+                continue
+            site, sub = matched
+            removed = await db.remove_subscription(chat_id, site.category, sub.key)
+            lines.append(f"{'Removed' if removed else 'Not subscribed'} ({site.label}): "
+                         f"{site.describe(sub.key, sub.url)}")
         await update.message.reply_text("\n".join(lines))
         return
     subs = await db.list_subscriptions(chat_id)
     if not subs:
         await update.message.reply_text(f"No subscriptions in {dest['title']}.")
         return
-    keyboard = [[InlineKeyboardButton(f"@{handle_of(s)}", callback_data=f"rm:{chat_id}:{s['twitter_username']}")]
-                for s in subs]
+    keyboard = [[InlineKeyboardButton(f"{name} ({label})", callback_data=f"rm:{s['id']}")]
+                for s in subs for name, label in [_describe(s)]]
     await update.message.reply_text(f"Choose an account to remove from {dest['title']}:",
                                     reply_markup=InlineKeyboardMarkup(keyboard))
 
 
 async def on_remove_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    _, chat_raw, name = query.data.split(":", 2)
-    db, chat_id = _db(context), int(chat_raw)
-    if await db.get_destination(update.effective_user.id, chat_id) is None:
-        text = "That chat is no longer configured."
-    elif await db.remove_subscription(chat_id, name):
-        text = f"Removed @{name}."
+    db = _db(context)
+    # The button carries the subscription id, because a Danbooru search can be too long for Telegram's 64 byte limit.
+    sub = await db.get_subscription(int(query.data.split(":", 1)[1]))
+    if sub is None or await db.get_destination(update.effective_user.id, sub["target_chat_id"]) is None:
+        text = "That subscription was already removed."
     else:
-        text = f"@{name} was already removed."
+        name, label = _describe(sub)
+        await db.remove_subscription(sub["target_chat_id"], sub["source"], sub["twitter_username"])
+        text = f"Removed {name} ({label})."
     try:
         await query.answer()
     except BadRequest:
@@ -199,7 +219,7 @@ async def on_remove_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     dest = await _selected(update, context)
     subs = await _db(context).list_subscriptions(dest["target_chat_id"])
-    await update.message.reply_text(build_list_text(dest["title"], subs), parse_mode=ParseMode.HTML,
+    await update.message.reply_text(build_list_text(dest["title"], subs, _describe), parse_mode=ParseMode.HTML,
                                     link_preview_options=NO_PREVIEW)
 
 

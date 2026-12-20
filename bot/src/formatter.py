@@ -96,12 +96,16 @@ def handle_of(sub) -> str:
     return sub["twitter_url"].rstrip("/").rsplit("/", 1)[-1]
 
 
-def build_list_text(title: str, subs: list) -> str:
-    """HTML text of /list. Every dynamic value is escaped and the hint uses &lt; and &gt; on purpose."""
+def build_list_text(title: str, subs: list, describe=None) -> str:
+    """HTML text of /list. Every dynamic value is escaped and the hint uses &lt; and &gt; on purpose.
+
+    describe(sub) returns (name, site label); without it every row is described as a Twitter account.
+    """
     esc = html.escape
     lines = [f"Number of subscriptions: {len(subs)} (account: {esc(title)})", ""]
     for i, sub in enumerate(subs, 1):
-        lines.append(f'{i}. <a href="{esc(sub["twitter_url"])}">{esc(handle_of(sub))} (Twitter) </a>')
+        name, label = describe(sub) if describe else (handle_of(sub), "Twitter")
+        lines.append(f'{i}. <a href="{esc(sub["twitter_url"])}">{esc(name)} ({esc(label)}) </a>')
     if not subs:
         lines.append("Nothing yet. Use /add &lt;link or @handle&gt;.")
     return "\n".join(lines)

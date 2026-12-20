@@ -19,6 +19,10 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # Telegram bot upload limit
 CHUNK_LIMIT = 3800             # per-message text budget, margin under Telegram's 4096 limit
 ERROR_NOTIFY_COOLDOWN = 6 * 3600     # same scrape error is sent to the owner at most this often
 OWNER_PM_TITLE = "Personal PM"
+DANBOORU_PAGES = 5            # pages read per Danbooru search, on the first run and on every check
+DANBOORU_PAGE_LIMIT = 20      # posts per page
+DANBOORU_PAGE_PAUSE = 1.0     # seconds between two page requests
+DANBOORU_MAX_TAGS = 3         # tags per search link
 
 
 class ConfigError(RuntimeError):
@@ -32,6 +36,8 @@ class Settings:
     check_interval: int
     cookies_path: Path
     db_path: Path
+    danbooru_username: str = ""
+    danbooru_api_key: str = ""
 
 
 def _required(name: str) -> str:
@@ -39,6 +45,11 @@ def _required(name: str) -> str:
     if not value or value.startswith("YOUR_"):
         raise ConfigError(f"{name} is not set. Open .env and fill it in (see .env.example).")
     return value
+
+
+def _optional(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    return "" if value.startswith("YOUR_") else value
 
 
 def resolve_path(value: str) -> Path:
@@ -67,4 +78,6 @@ def load_settings() -> Settings:
         check_interval=interval,
         cookies_path=resolve_path(os.getenv("COOKIES_FILE_PATH", "cookies.txt")),
         db_path=resolve_path(os.getenv("DB_PATH", "bot_memory.db")),
+        danbooru_username=_optional("DANBOORU_USERNAME"),
+        danbooru_api_key=_optional("DANBOORU_API_KEY"),
     )

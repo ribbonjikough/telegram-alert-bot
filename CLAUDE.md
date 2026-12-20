@@ -29,6 +29,9 @@ Guidance for Claude (and other agents) working in this repository.
   python-telegram-bot, so it must be caught first.
 - Media order is fixed: gallery-dl, then fxtwitter, then fixupx, then link only. Never add yt-dlp.
 - Database access goes through `bot/src/db.py`. Everything is scoped by `owner_user_id` for multi-tenant readiness.
+- A new website is one file in `bot/src/supportedsites/` (see `docs/supportedsites.md`): a `Site` subclass, a module
+  level `SITE`, an entry in `ENABLED` and a row in the docs table. `checker.py` and `handlers.py` must stay site-agnostic.
+- Every Telegram send to a chat goes through `tg_call(..., chat_id=...)` so it is paced under Telegram's limits.
 - Keep changes small. New non-trivial logic gets a unit test in `bot/tests`.
 
 ## Behaviour decided with the owner
@@ -39,6 +42,12 @@ Guidance for Claude (and other agents) working in this repository.
   goes to the original post.
 - The first text message is a Telegram reply to the last media message; further messages of a split tweet are not.
 - Posts are ordered newest first by `sort_id`: repost time when X's timeline data is used, page position otherwise.
+- Danbooru: up to 3 tags, no default rating filter, 5 pages of 20 on the first check and on every check, posted oldest
+  first. Static posts are one HTML message with link preview on; mp4 is sent as video through gallery-dl (up to 50 MB),
+  webm is converted to mp4 with ffmpeg first (never sent as a document), everything else falls back to the preview
+  message. The bold title shows the tags exactly as typed; the lowercase key is used for requests and duplicates.
+  The API key never goes on a command line: gallery-dl gets a temporary config file with `extractor.danbooru.username`
+  and `extractor.danbooru.password` (the API key is the password), deleted right after the call.
 - Expand t.co links, but keep the t.co link when the expanded URL is longer than 100 characters.
 - Split long tweets into several messages. Name is in the first message, the tweet link in the last.
 - First check of a new account for a destination posts the latest 10 and marks the rest of the 15 scraped as seen.
