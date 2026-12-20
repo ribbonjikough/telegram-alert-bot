@@ -15,7 +15,8 @@ from bot.src.supportedsites.common import FetchError, Post, Session, Site
 
 
 class FakeSession(Session):
-    async def fetch_posts(self, key):
+    async def fetch_posts(self, key, url=""):
+        self.site.urls[key] = url
         feed = self.site.feed[key]
         if isinstance(feed, Exception):
             raise feed
@@ -31,7 +32,7 @@ class FakeSite(Site):
 
     def __init__(self, category, first_run_limit=None):
         self.category, self.label, self.first_run_limit = category, category.title(), first_run_limit
-        self.feed, self.prepared = {}, []
+        self.feed, self.prepared, self.urls = {}, [], {}
 
     def session(self, env):
         return FakeSession(self, env)
@@ -118,6 +119,13 @@ class CheckerTests(unittest.IsolatedAsyncioTestCase):
         self.sites["all"].feed.update(a=FetchError("not readable"), b=["1"])
         await self.checker.run()
         self.assertEqual(self.sent, [(1, "all:1")])
+
+    async def test_the_stored_url_is_passed_to_the_site(self):
+        await self.db.add_subscription(1, 1, "all", "k", "https://example.test/Typed")
+        await self.db.add_subscription(1, -100, "all", "k", "https://example.test/other")
+        self.sites["all"].feed["k"] = ["1"]
+        await self.checker.run()
+        self.assertEqual(self.sites["all"].urls["k"], "https://example.test/Typed")  # the first stored URL of the key
 
     async def test_unknown_site_is_skipped(self):
         await self.db.add_subscription(1, 1, "gone", "k", "u")

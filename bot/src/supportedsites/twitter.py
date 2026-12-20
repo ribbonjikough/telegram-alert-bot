@@ -31,7 +31,7 @@ class TwitterSession(Session):
     async def __aexit__(self, *exc) -> None:
         await self._scraper.__aexit__(*exc)
 
-    async def fetch_posts(self, key: str) -> list[Post]:
+    async def fetch_posts(self, key: str, url: str = "") -> list[Post]:
         try:
             tweets = await self._scraper.timeline(key)
         except LoginRequiredError as exc:

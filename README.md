@@ -104,8 +104,15 @@ Danbooru searches use the official JSON API, without a browser. Send a search li
 - Telegram limits a bot to about 1 message per second in a chat and 20 per minute in a group or channel. Every send is
   paced to stay under that (1.1 s in private chats, 3.1 s in groups and channels), so the first check of a new search
   with 100 posts takes about 5 minutes per group. A flood limit (HTTP 429) from Telegram holds back that chat only.
-- A static image is sent as one message with a link preview. mp4 and webm posts are downloaded with gallery-dl and
-  sent as video (up to 50 MB); anything else, or a failed download, falls back to the link preview message.
+- A static image is sent as one message with a link preview. mp4 posts are downloaded with gallery-dl and sent as video
+  (up to 50 MB). webm posts are converted to mp4 with ffmpeg first. ffmpeg is optional and must be on PATH; without it,
+  after a failed conversion, or when the result is above 50 MB, the link preview message is sent instead. Anything
+  else, or a failed download, also falls back to the link preview message.
+- The bold title shows the tags as you typed them (`UMAMUSUME Swimsuit`), while searches, duplicates and `/remove` use
+  the lowercase form, so the same search in another casing is not added twice.
+- Your API key is handed to gallery-dl through a temporary config file in the post's temp folder (readable only by you
+  on Linux and macOS), never on the command line, and the file is deleted as soon as gallery-dl has run. It is also
+  removed from error messages.
 
 API key: log in to Danbooru, open My Account, generate an API key, then copy it into `DANBOORU_API_KEY` in `.env`
 and put your account name in `DANBOORU_USERNAME`. Reminder: both ship as placeholders; fill them in `.env` before the

@@ -71,9 +71,11 @@ class Checker:
         return cookies
 
     async def _run(self, stats: dict) -> None:
-        by_site: dict[str, dict[str, list[int]]] = {}
+        by_site: dict[str, dict[str, dict]] = {}  # site -> key -> {"chats": [...], "url": first stored URL}
         for sub in await self.db.all_subscriptions():
-            by_site.setdefault(sub["source"], {}).setdefault(sub["twitter_username"], []).append(sub["target_chat_id"])
+            entry = by_site.setdefault(sub["source"], {}).setdefault(
+                sub["twitter_username"], {"chats": [], "url": sub["twitter_url"]})
+            entry["chats"].append(sub["target_chat_id"])
         if not by_site:
             log.info("No subscriptions, nothing to check")
             return
@@ -105,14 +107,14 @@ class Checker:
                             f"<b>{html.escape(site.label)} check failed</b>\n{html.escape(describe(exc))}",
                             key=f"site:{category}", cooldown=ERROR_NOTIFY_COOLDOWN, with_log_tail=True)
 
-    async def _check_site(self, site, keys: dict[str, list[int]], env: Env, stats: dict) -> None:
+    async def _check_site(self, site, keys: dict[str, dict], env: Env, stats: dict) -> None:
         async with site.session(env) as session:
-            for index, (key, chats) in enumerate(keys.items()):
+            for index, (key, entry) in enumerate(keys.items()):
                 if index:
                     await asyncio.sleep(site.pause_between_keys)
                 stats["accounts"] += 1
                 try:
-                    await self._key(site, session, key, chats, stats)
+                    await self._key(site, session, key, entry["chats"], entry["url"], stats)
                 except FetchError as exc:
                     stats["errors"] += 1
                     title = exc.title or f"Could not read {site.label} {key}"
@@ -135,8 +137,8 @@ class Checker:
                         f"{html.escape(describe(exc))}",
                         key=f"unexpected:{site.category}:{key}", cooldown=ERROR_NOTIFY_COOLDOWN, with_log_tail=True)
 
-    async def _key(self, site, session, key: str, chats: list[int], stats: dict) -> None:
-        posts = await session.fetch_posts(key)  # newest first
+    async def _key(self, site, session, key: str, chats: list[int], url: str, stats: dict) -> None:
+        posts = await session.fetch_posts(key, url)  # newest first
         if not posts:
             log.info("%s %s: no postable posts found", site.label, key)
             return

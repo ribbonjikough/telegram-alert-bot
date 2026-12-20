@@ -3,15 +3,23 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
+import math
+import os
 import re
+import shutil
+from contextlib import suppress
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
 from bot.src.config import (CHUNK_LIMIT, DANBOORU_MAX_TAGS, DANBOORU_PAGE_LIMIT, DANBOORU_PAGE_PAUSE,
-                            DANBOORU_PAGES)
-from bot.src.media import MediaError, MediaTooLarge, download, gallery_dl_media
+                            DANBOORU_PAGES, MAX_UPLOAD_BYTES)
+from bot.src.media import MediaError, MediaItem, MediaTooLarge, download, gallery_dl_media
 from bot.src.models import Prepared
 from bot.src.supportedsites.common import FetchError, Post, Session, Site, Subscription
 
@@ -19,7 +27,12 @@ log = logging.getLogger(__name__)
 
 BASE = "https://danbooru.donmai.us"
 POSTS_URL = f"{BASE}/posts.json"
-VIDEO_EXTS = {"mp4", "webm"}  # ugoira zips and gifs have no video file to upload, they use the preview message
+# Telegram plays MPEG4 only. mp4 is uploaded as it is; webm is converted to mp4 with ffmpeg first. Anything else
+# (ugoira zips, gifs, images) has no video file to upload and uses the link-preview message.
+DIRECT_VIDEO_EXTS = {"mp4"}
+CONVERT_VIDEO_EXTS = {"webm"}
+VIDEO_EXTS = DIRECT_VIDEO_EXTS | CONVERT_VIDEO_EXTS
+FFMPEG_TIMEOUT = 300
 RETRIES = 3
 RETRY_DELAY = 2.0
 MAX_NAMES = 5
@@ -29,20 +42,33 @@ _HOST = re.compile(r"^(?:https?://)?(?:www\.)?danbooru\.donmai\.us(?=[/?#]|$)", 
 # URL parsing ----------------------------------------------------------------------
 
 def parse_search_url(text: str) -> Subscription | None:
-    """https://danbooru.donmai.us/posts?tags=a+b+ -> key "a b". Extra parameters such as z=5 are ignored."""
+    """https://danbooru.donmai.us/posts?tags=A+b+ gives the key "a b" and a URL that keeps the typed casing.
+
+    The key (lowercase, deduplicated) is used for API requests, uniqueness and /remove. The URL keeps the tags as
+    typed, so the message title can show them that way. Extra parameters such as z=5 are dropped.
+    """
     text = text.strip()
     if not _HOST.match(text):
         return None
     parts = urlsplit(text if "://" in text else "https://" + text)
     if parts.path.rstrip("/") != "/posts":
         raise ValueError("only Danbooru search links (danbooru.donmai.us/posts?tags=...) are supported")
-    tags = list(dict.fromkeys(parse_qs(parts.query).get("tags", [""])[0].lower().split()))
-    if not tags:
+    typed: dict[str, str] = {}
+    for tag in parse_qs(parts.query).get("tags", [""])[0].split():
+        typed.setdefault(tag.lower(), tag)  # the first spelling of a tag wins
+    if not typed:
         raise ValueError("the link has no tags")
-    if len(tags) > DANBOORU_MAX_TAGS:
+    if len(typed) > DANBOORU_MAX_TAGS:
         raise ValueError(f"a search may have at most {DANBOORU_MAX_TAGS} tags")
-    url = f"{BASE}/posts?tags=" + "+".join(quote(t, safe=":()_!*'~.-") for t in tags)
-    return Subscription(key=" ".join(tags), url=url)
+    url = f"{BASE}/posts?tags=" + "+".join(quote(t, safe=":()_!*'~.-") for t in typed.values())
+    return Subscription(key=" ".join(typed), url=url)
+
+
+def tags_from_url(url: str) -> str:
+    """The tags of a stored search URL as they were typed, or an empty string when there are none."""
+    if not url:
+        return ""
+    return " ".join(parse_qs(urlsplit(url).query).get("tags", [""])[0].split())
 
 
 # message layout -------------------------------------------------------------------
@@ -106,13 +132,77 @@ def format_post(tags_display: str, post: dict) -> str:
     return "\n".join(lines)
 
 
+# video ----------------------------------------------------------------------------
+
+def _write_private_json(path: Path, data: dict) -> None:
+    """Create a file only its owner can read, from the first byte on (no window where others could read it)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    if os.name == "posix":
+        os.chmod(path, 0o600)
+
+
+def ffmpeg_command(ffmpeg: str, src: Path, dst: Path) -> list[str]:
+    """WebM to H.264/AAC mp4 that Telegram can play. The scale filter keeps both sides even, as H.264 requires."""
+    return [ffmpeg, "-y", "-loglevel", "error", "-i", str(src),
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+            "-c:a", "aac", "-movflags", "+faststart", str(dst)]
+
+
+async def transcode_to_mp4(src: Path, dst: Path) -> bool:
+    """Convert with ffmpeg. False when ffmpeg is missing, fails or takes too long (nothing is left behind)."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        log.warning("ffmpeg is not installed, so WebM posts are sent as the preview message")
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *ffmpeg_command(ffmpeg, src, dst),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    except OSError as exc:
+        log.warning("Could not start ffmpeg: %s", exc)
+        return False
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), FFMPEG_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        log.warning("ffmpeg took longer than %d s on %s", FFMPEG_TIMEOUT, src.name)
+        with suppress(OSError):
+            dst.unlink(missing_ok=True)
+        return False
+    if proc.returncode != 0 or not dst.is_file():
+        log.warning("ffmpeg could not convert %s (exit code %s): %s", src.name, proc.returncode,
+                    err.decode(errors="replace").strip()[-300:])
+        with suppress(OSError):
+            dst.unlink(missing_ok=True)
+        return False
+    return True
+
+
 # API access -----------------------------------------------------------------------
 
 def _retry_after(resp) -> float | None:
-    try:
-        return min(float(resp.headers.get("Retry-After")), 60.0)
-    except (TypeError, ValueError):
+    """Seconds the server asks us to wait, from Retry-After as delay-seconds or as an HTTP date.
+
+    Never negative. None when the header is missing, empty or cannot be understood.
+    """
+    raw = (resp.headers.get("Retry-After") or "").strip()
+    if not raw:
         return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
 def _message(resp) -> str:
@@ -153,8 +243,10 @@ class DanbooruSession(Session):
             if status == 429 or status >= 500:
                 if last:
                     raise FetchError(f"Danbooru answered HTTP {status} {RETRIES} times in a row")
-                wait = _retry_after(resp) or delay
-                log.warning("Danbooru answered HTTP %s; waiting %.0f s", status, wait)
+                asked = _retry_after(resp)  # the full delay the server asks for, however long
+                wait = delay if asked is None else asked
+                log.warning("Danbooru answered HTTP %s; waiting %.1f s (%s)", status, wait,
+                            "Retry-After header" if asked is not None else "backoff")
                 await asyncio.sleep(wait)
                 delay *= 2
                 continue
@@ -172,8 +264,12 @@ class DanbooruSession(Session):
             return data
         raise FetchError("Danbooru could not be reached")  # not reached, keeps the function total
 
-    async def fetch_posts(self, key: str) -> list[Post]:
-        """Up to DANBOORU_PAGES pages, newest first. The caller reverses the list to post oldest first."""
+    async def fetch_posts(self, key: str, url: str = "") -> list[Post]:
+        """Up to DANBOORU_PAGES pages, newest first. The caller reverses the list to post oldest first.
+
+        key is the normalised search; url is the stored subscription URL, which keeps the tags as typed.
+        """
+        display = tags_from_url(url) or key
         posts, seen = [], set()
         for page in range(1, DANBOORU_PAGES + 1):
             if page > 1:
@@ -183,21 +279,54 @@ class DanbooruSession(Session):
                 post_id = str(item["id"])
                 if post_id not in seen:  # a new post can shift items between two page requests
                     seen.add(post_id)
-                    posts.append(Post(post_id, dict(item, search_tags=key), f"{BASE}/posts/{post_id}"))
+                    posts.append(Post(post_id, dict(item, search_tags=key, display_tags=display),
+                                      f"{BASE}/posts/{post_id}"))
             if len(batch) < DANBOORU_PAGE_LIMIT:
                 break
         return posts
 
-    async def _video(self, post_id: str, post_url: str):
+    async def _find_video(self, post_url: str, folder: Path) -> MediaItem | None:
+        """Ask gallery-dl for the post's video. The API key goes in a private temporary config file, never in argv."""
         settings = self.env.settings
+        config_path = folder / "gallery-dl-auth.json"
+        args: tuple = ()
+        redact: tuple = ()
+        try:
+            if settings.danbooru_username and settings.danbooru_api_key:
+                _write_private_json(config_path, {"extractor": {"danbooru": {
+                    "username": settings.danbooru_username, "password": settings.danbooru_api_key}}})
+                args = ("--config", str(config_path))
+                redact = (settings.danbooru_api_key,)
+            items = await gallery_dl_media(post_url, args, redact)
+        finally:
+            with suppress(OSError):
+                config_path.unlink(missing_ok=True)
+        return next((i for i in items if i.kind == "video"), None)
+
+    async def _to_mp4(self, webm: Path) -> Path | None:
+        mp4 = webm.with_suffix(".mp4")
+        if not await transcode_to_mp4(webm, mp4):
+            return None
+        if mp4.stat().st_size > MAX_UPLOAD_BYTES:
+            log.warning("The converted video of %s is above the 50 MB upload limit; sending the preview message",
+                        webm.name)
+            with suppress(OSError):
+                mp4.unlink()
+            return None
+        return mp4
+
+    async def _video(self, post_id: str, post_url: str) -> Path | None:
+        """A ready-to-upload mp4 for the post, or None when the preview message should be used instead."""
         folder = self.env.tmp / f"danbooru_{post_id}"
         folder.mkdir(exist_ok=True)
         try:
-            items = await gallery_dl_media(post_url, ("-u", settings.danbooru_username, "-p", settings.danbooru_api_key))
-            video = next((i for i in items if i.kind == "video"), None)
+            video = await self._find_video(post_url, folder)
             if video is None:
                 return None
-            return await download(self.env.client, video, folder, f"danbooru_{post_id}")
+            downloaded = await download(self.env.client, video, folder, f"danbooru_{post_id}")
+            if downloaded.suffix.lower() == ".webm":
+                return await self._to_mp4(downloaded)
+            return downloaded
         except MediaTooLarge:
             log.warning("The video of %s is above the 50 MB upload limit; sending the preview message", post_url)
         except (MediaError, httpx.HTTPError, OSError) as exc:
@@ -207,7 +336,7 @@ class DanbooruSession(Session):
 
     async def prepare(self, post: Post) -> Prepared:
         data = post.data
-        text = format_post(data["search_tags"], data)
+        text = format_post(data.get("display_tags") or data["search_tags"], data)
         if (data.get("file_ext") or "").lower() in VIDEO_EXTS:
             video = await self._video(post.id, post.url)
             if video:
@@ -225,7 +354,7 @@ class DanbooruSite(Site):
         return parse_search_url(text)
 
     def describe(self, key: str, url: str) -> str:
-        return key
+        return tags_from_url(url) or key
 
     def session(self, env) -> DanbooruSession:
         return DanbooruSession(self, env)

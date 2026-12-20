@@ -45,7 +45,8 @@ def _kind_from_url(url: str) -> str | None:
     return "photo"
 
 
-async def _gallery_dl(page_url: str, cookies_txt: Path | None, extra_args: tuple = ()) -> list[MediaItem]:
+async def _gallery_dl(page_url: str, cookies_txt: Path | None, extra_args: tuple = (),
+                      redact: tuple = ()) -> list[MediaItem]:
     cmd = [sys.executable, "-m", "gallery_dl", "-g", *extra_args]
     if cookies_txt:
         cmd += ["--cookies", str(cookies_txt)]
@@ -65,6 +66,9 @@ async def _gallery_dl(page_url: str, cookies_txt: Path | None, extra_args: tuple
     urls = [ln.strip() for ln in out.decode(errors="replace").splitlines() if ln.strip().startswith("http")]
     if proc.returncode != 0 and not urls:
         tail = err.decode(errors="replace").strip()[-300:]
+        for secret in redact:  # an error message must never carry a credential
+            if secret:
+                tail = tail.replace(secret, "***")
         raise MediaError(f"gallery-dl exit code {proc.returncode}: {tail}")
     items = []
     for url in urls:
@@ -74,9 +78,12 @@ async def _gallery_dl(page_url: str, cookies_txt: Path | None, extra_args: tuple
     return items
 
 
-async def gallery_dl_media(page_url: str, extra_args: tuple = ()) -> list[MediaItem]:
-    """Direct media URLs of any page gallery-dl supports. Raises MediaError when gallery-dl fails."""
-    return await _gallery_dl(page_url, None, extra_args)
+async def gallery_dl_media(page_url: str, extra_args: tuple = (), redact: tuple = ()) -> list[MediaItem]:
+    """Direct media URLs of any page gallery-dl supports. Raises MediaError when gallery-dl fails.
+
+    Strings in redact are replaced by *** in error messages.
+    """
+    return await _gallery_dl(page_url, None, extra_args, redact)
 
 
 async def _fx(host: str, author: str, tweet_id: str, client: httpx.AsyncClient) -> list[MediaItem]:

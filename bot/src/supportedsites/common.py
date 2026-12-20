@@ -58,8 +58,8 @@ class Session:
     async def __aexit__(self, *exc) -> None:
         return None
 
-    async def fetch_posts(self, key: str) -> list[Post]:
-        """Recent posts of one key, newest first."""
+    async def fetch_posts(self, key: str, url: str = "") -> list[Post]:
+        """Recent posts of one key, newest first. url is the stored subscription URL (it keeps the typed casing)."""
         raise NotImplementedError
 
     async def prepare(self, post: Post) -> Prepared:
