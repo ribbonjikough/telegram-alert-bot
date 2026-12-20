@@ -98,6 +98,12 @@ Danbooru searches use the official JSON API, without a browser. Send a search li
 - No rating filter is added, so every rating is posted unless the link itself contains a `rating:` tag. Posting
   Explicit posts to public groups or channels can break Telegram's rules and get a chat restricted.
 - Pages 1 to 5 (20 posts each) are read on the first check and on every check. New posts are sent oldest first.
+- Rate limits: Danbooru allows 10 read requests per second in total. The bot makes about one request per second
+  (a pause between pages and between searches) and waits for the `Retry-After` time on an HTTP 429. gallery-dl's own
+  requests for videos are extra, so keep the number of Danbooru searches modest.
+- Telegram limits a bot to about 1 message per second in a chat and 20 per minute in a group or channel. Every send is
+  paced to stay under that (1.1 s in private chats, 3.1 s in groups and channels), so the first check of a new search
+  with 100 posts takes about 5 minutes per group. A flood limit (HTTP 429) from Telegram holds back that chat only.
 - A static image is sent as one message with a link preview. mp4 and webm posts are downloaded with gallery-dl and
   sent as video (up to 50 MB); anything else, or a failed download, falls back to the link preview message.
 
