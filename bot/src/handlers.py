@@ -233,8 +233,8 @@ async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     async def job() -> None:
         stats = await checker.run()
         await update.message.reply_text(
-            f"Check finished. Accounts: {stats['accounts']}, tweets posted: {stats['posted']}, "
-            f"errors: {stats['errors']}.")
+            f"Check finished. Destinations: {stats['destinations']}, subscriptions: {stats['subscriptions']}, "
+            f"posts sent: {stats['posted']}, errors: {stats['errors']}.")
 
     task = asyncio.create_task(job())
     tasks = context.bot_data.setdefault("tasks", set())

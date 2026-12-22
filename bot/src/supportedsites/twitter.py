@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 import re
+import tempfile
+from pathlib import Path
 
 import httpx
 
@@ -31,6 +33,9 @@ class TwitterSession(Session):
     async def __aexit__(self, *exc) -> None:
         await self._scraper.__aexit__(*exc)
 
+    def concurrency(self) -> int:
+        return max(1, int(getattr(self.env.settings, "x_max_tabs", 1)))  # Chromium tabs at the same time
+
     async def fetch_posts(self, key: str, url: str = "") -> list[Post]:
         try:
             tweets = await self._scraper.timeline(key)
@@ -44,9 +49,10 @@ class TwitterSession(Session):
     async def prepare(self, post: Post) -> Prepared:
         tweet = post.data
         if tweet.truncated:
-            await self._scraper.fill_full_text(tweet)
-        folder = self.env.tmp / f"twitter_{tweet.id}"
-        folder.mkdir(exist_ok=True)
+            async with self.slots:  # opening the post page takes a tab like any other read
+                await self._scraper.fill_full_text(tweet)
+        # A folder of its own: two feeds can contain the same tweet and are prepared at the same time.
+        folder = Path(tempfile.mkdtemp(prefix=f"twitter_{tweet.id}_", dir=self.env.tmp))
         media = []
         items = await resolve_media(tweet.author, tweet.id, tweet.url, self.env.client, self.env.cookies_txt)
         for i, item in enumerate(items):
