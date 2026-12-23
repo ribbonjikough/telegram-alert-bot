@@ -27,8 +27,13 @@ NOISY_LOGGERS = ("httpx", "httpcore", "telegram", "apscheduler", "asyncio", "hpa
 
 
 class ColorFormatter(logging.Formatter):
+    """Colours the timestamp and the level name. The message after them keeps the terminal's normal colour."""
+
+    _message = logging.Formatter("%(message)s")  # message plus traceback, if any
+
     def format(self, record: logging.LogRecord) -> str:
-        return f"{COLORS.get(record.levelno, '')}{super().format(record)}{RESET}"
+        head = f"{self.formatTime(record)} | {record.levelname:<7}"
+        return f"{COLORS.get(record.levelno, '')}{head}{RESET} | {self._message.format(record)}"
 
 
 def setup_logging() -> None:

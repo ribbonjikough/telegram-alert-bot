@@ -41,12 +41,21 @@ def _mark_retrieved(task: asyncio.Future) -> None:
         task.exception()  # a shared task whose every waiter went away must not warn about an unread error
 
 
+class SiteUnavailable(FetchError):
+    """A site's session could not start (for example Chromium failed to launch).
+
+    It was reported once when it happened, so the pipelines that meet it only skip the site.
+    """
+
+
 @dataclass
 class _Cycle:
     """State shared by all pipelines of one check."""
     env: Env
     stack: AsyncExitStack
     urls: dict                                       # (site, key) -> first stored subscription URL
+    report_start_failure: object                     # async callable(site, exc), called once per failed site
+    start_failures: list = field(default_factory=list)
     sessions: dict = field(default_factory=dict)     # site -> Session, or the error that stopped it from starting
     feeds: dict = field(default_factory=dict)        # (site, key) -> task fetching that feed
     prepared: dict = field(default_factory=dict)     # (site, key, post id) -> task preparing that post
@@ -60,10 +69,15 @@ class _Cycle:
             if found is None:
                 try:
                     found = await self.stack.enter_async_context(site.session(self.env))
-                except Exception as exc:  # noqa: BLE001 - remembered, so the browser is not started again and again
-                    found = exc
+                except Exception as exc:  # noqa: BLE001
+                    # A session that cannot start affects every key of the site: report it once and skip the site
+                    # for the rest of the cycle, while the other sites and destinations carry on.
+                    self.aborted.add(site.category)
+                    self.start_failures.append(exc)
+                    await self.report_start_failure(site, exc)
+                    found = SiteUnavailable(f"{site.label} could not start: {describe(exc)}", abort_site=True)
                 self.sessions[site.category] = found
-        if isinstance(found, BaseException):
+        if isinstance(found, SiteUnavailable):
             raise found
         return found
 
@@ -118,6 +132,11 @@ class Checker:
         except Exception as exc:  # noqa: BLE001
             log.error("Could not notify the owner: %s", describe(exc))
 
+    async def _report_start_failure(self, site, exc: BaseException) -> None:
+        log.error("%s could not start: %s", site.label, describe(exc), exc_info=exc)
+        await self._notify(f"<b>{html.escape(site.label)} could not start</b>\n{html.escape(describe(exc))}",
+                           key=f"site:{site.category}")
+
     async def _load_cookies(self) -> list[dict]:
         try:
             cookies, used = load_cookies_auto(self.settings.cookies_path)
@@ -154,11 +173,13 @@ class Checker:
                 write_netscape(cookies, cookies_txt)
             async with httpx.AsyncClient(follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client, \
                     AsyncExitStack() as stack:
-                cycle = _Cycle(Env(self.settings, client, tmp, cookies, cookies_txt), stack, urls)
+                cycle = _Cycle(Env(self.settings, client, tmp, cookies, cookies_txt), stack, urls,
+                               self._report_start_failure)
                 results = await asyncio.gather(
                     *(self._pipeline(chat_id, chat_subs, cycle) for chat_id, chat_subs in by_chat.items()),
                     return_exceptions=True)  # one destination failing must not stop or cancel another
 
+        stats["errors"] += len(cycle.start_failures)  # a site that could not start counts once, not once per destination
         fatal = None
         for chat_id, result in zip(by_chat, results):
             stats["destinations"] += 1
@@ -196,6 +217,8 @@ class Checker:
             except DestinationLost as exc:
                 await self._lost(chat_id, str(exc))
                 break  # nothing more can be sent to this destination
+            except SiteUnavailable:
+                cycle.aborted.add(source)  # already reported once, when its session failed to start
             except FetchError as exc:
                 stats["errors"] += 1
                 title = exc.title or f"Could not read {site.label} {key}"

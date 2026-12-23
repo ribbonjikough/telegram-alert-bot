@@ -53,6 +53,20 @@ class FakeSite(Site):
         return FakeSession(self, env)
 
 
+class BrokenSession(FakeSession):
+    async def __aenter__(self):
+        self.site.starts += 1
+        await asyncio.sleep(0.01)
+        raise RuntimeError("chromium could not be launched")
+
+
+class BrokenSite(FakeSite):
+    starts = 0
+
+    def session(self, env):
+        return BrokenSession(self, env)
+
+
 class Harness(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -199,6 +213,33 @@ class ErrorIsolation(Harness):
         await self.checker.run()
         self.assertEqual(self.sent, [(-100, "all:9")])
         self.assertNotIn("b", self.sites["limited"].fetches)
+
+
+class SessionStartFailure(Harness):
+    async def test_a_site_that_cannot_start_is_reported_once_and_skipped_everywhere(self):
+        self.sites["broken"] = BrokenSite("broken")
+        for chat in (1, -100, -200):
+            await self.db.add_subscription(1, chat, "broken", "a", "u")
+            await self.db.add_subscription(1, chat, "broken", "b", "u")
+            await self.db.add_subscription(1, chat, "all", f"k{chat}", "u")  # a feed of its own per destination
+            self.sites["all"].feed[f"k{chat}"] = [str(abs(chat))]
+        self.sites["broken"].feed.update(a=["1"], b=["2"])
+        stats = await self.checker.run()
+        self.assertEqual(self.sites["broken"].starts, 1)  # the browser is not started again for every key
+        self.assertEqual(self.sites["broken"].fetches, {})
+        self.assertEqual(sorted(self.sent), [(-200, "all:200"), (-100, "all:100"), (1, "all:1")])  # others go on
+        reports = [call for call in self.notifier.send.call_args_list if "could not start" in call.args[0]]
+        self.assertEqual(len(reports), 1)  # reported once, not once per key or per destination
+        self.assertIn("chromium could not be launched", reports[0].args[0])
+        self.assertEqual((stats["errors"], stats["posted"]), (1, 3))
+
+    async def test_a_session_that_fails_to_start_is_not_retried_by_later_subscriptions(self):
+        self.sites["broken"] = BrokenSite("broken")
+        for key in ("a", "b", "c"):
+            await self.db.add_subscription(1, 1, "broken", key, "u")
+        await self.checker.run()
+        self.assertEqual(self.sites["broken"].starts, 1)
+        self.assertEqual(self.sites["broken"].fetches, {})
 
 
 class PipelineOrder(Harness):
