@@ -79,6 +79,7 @@ Edit `.env`:
 | `DB_PATH` | SQLite file, default `bot_memory.db` |
 | `DANBOORU_USERNAME` | your Danbooru username (needed for Danbooru searches) |
 | `DANBOORU_API_KEY` | your Danbooru API key (needed for Danbooru searches) |
+| `X_MAX_TABS` | optional, 1 to 3: Chromium tabs reading X at the same time when no mode flag is given (default 3) |
 
 Reminder: `TELEGRAM_BOT_TOKEN` and `ALLOWED_USER_ID` ship as placeholders. The bot refuses to start until you
 replace both. Relative paths are resolved from the repository root.
@@ -121,8 +122,23 @@ first live check. Without them Danbooru searches are skipped and you get a messa
 ## Run
 
 ```bash
-python -m bot.src.main
+python -m bot.src.main            # normal mode
+python -m bot.src.main --lite     # lite mode
 ```
+
+Every check runs one pipeline per destination (your private chat, each group, each channel), all at the same time.
+Inside a destination the subscriptions run one after another, so its posts stay in order. A feed that several
+destinations share is fetched once per check, and the failure of one destination never stops another.
+
+| Mode | Command | X tabs at once | Use it when |
+| --- | --- | --- | --- |
+| Normal | `python -m bot.src.main` or `--mode normal` | 3 (`X_MAX_TABS=2` allows 2) | you follow several X accounts and want fast checks |
+| Lite | `python -m bot.src.main --lite` or `--mode lite` | 1 | low RAM, or you want to be gentle with X's rate limits |
+
+There is still a single Chromium process in both modes; the modes only change how many tabs read X at once. Danbooru
+requests (2 at a time) and Telegram sends (different chats in parallel) work the same in both. `--lite` always means
+1 tab. Without a flag, `X_MAX_TABS` in `.env` decides (default 3), and `--mode normal` uses 3 unless `X_MAX_TABS` is 2.
+The startup line in the log shows the mode in use.
 
 A check runs 5 seconds after startup (it reads the latest 15 posts of every account), then every `CHECK_INTERVAL_SECONDS`. Stop with Ctrl+C.
 Run only one instance per token; a second one causes a 409 Conflict.

@@ -20,3 +20,6 @@ Each site is one file in `bot/src/supportedsites/`, in the same spirit as the ex
 
 Deduplication, ordering, scheduling, error notifications and the database need no changes: posts are remembered per
 chat, site and post id.
+
+To limit how many requests to the new site run at the same time (all destinations share them), override
+`Session.concurrency()`. The site's `pause_between_keys` is taken after each read while that slot is still held.

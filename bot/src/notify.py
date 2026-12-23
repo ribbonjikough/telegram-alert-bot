@@ -9,7 +9,7 @@ from telegram.constants import ParseMode
 from telegram.error import TelegramError
 
 from bot.src.config import ERROR_LOG
-from bot.src.sender import NO_PREVIEW
+from bot.src.sender import NO_PREVIEW, DestinationLost, tg_call
 
 log = logging.getLogger(__name__)
 TAIL_CHARS = 2500
@@ -44,7 +44,10 @@ class Notifier:
             if tail:
                 text += f"\n\nLast lines of logs/error.log:\n<pre>{html.escape(tail)}</pre>"
         try:
-            await self._bot.send_message(self._owner_id, text, parse_mode=ParseMode.HTML,
-                                         link_preview_options=NO_PREVIEW)
-        except TelegramError as exc:
+            # Paced and retried like every other send, so a cycle with many failing destinations cannot burst
+            # messages into the owner's chat and run into Telegram's flood limit.
+            await tg_call(lambda: self._bot.send_message(
+                self._owner_id, text, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW),
+                chat_id=self._owner_id)
+        except (TelegramError, DestinationLost) as exc:
             log.warning("Could not notify the owner: %s", exc)

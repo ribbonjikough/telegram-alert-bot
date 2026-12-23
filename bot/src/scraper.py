@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import suppress
 from dataclasses import dataclass, field
 
@@ -75,12 +76,15 @@ EXTRACT_JS = r"""
       const link = el.closest('[role="link"]');
       return !!link && article.contains(link);
     };
+    const isShowMore = (n) => n.textContent.trim() === 'Show more'
+      && (n.children.length === 0 || n.tagName === 'A' || n.tagName === 'BUTTON' || n.getAttribute('role') === 'button');
     const hints = {};
     const textOf = (node) => {
       let out = '';
       const walk = (n) => {
         if (n.nodeType === Node.TEXT_NODE) { out += n.textContent; return; }
         if (n.nodeType !== Node.ELEMENT_NODE) return;
+        if (isShowMore(n)) return;  // the control is not part of the post
         if (n.tagName === 'IMG') { out += n.getAttribute('alt') || ''; return; }
         if (n.tagName === 'BR') { out += '\n'; return; }
         if (n.tagName === 'A') {
@@ -121,9 +125,12 @@ EXTRACT_JS = r"""
         const rest = lines.slice(at + 1);
         while (rest.length && (rest[rest.length - 1] === '' || /^[\d.,]+[KMB]?$/.test(rest[rest.length - 1])
                || /^From /.test(rest[rest.length - 1]))) rest.pop();
-        text = rest.join('\n').trim();
+        text = rest.filter((l) => l !== 'Show more').join('\n').trim();
       }
     }
+    const showMore = Array.from(article.querySelectorAll('a, button, [role="button"], span')).some(
+      (el) => !inQuote(el) && isShowMore(el));
+    if (showMore) text = text.replace(/\s*Show more\s*$/, '');
     const ctx = socialBox || article.querySelector('[data-testid="socialContext"]');
     results.push({
       id: m[2],
@@ -133,10 +140,25 @@ EXTRACT_JS = r"""
       hints,
       context: ctx ? ctx.innerText : '',
       isReply: /^Replying to @/m.test(article.innerText),
-      truncated: !!article.querySelector('[data-testid="tweet-text-show-more-link"]') || /^Show more$/m.test(article.innerText),
+      truncated: showMore || !!article.querySelector('[data-testid="tweet-text-show-more-link"]'),
     });
   });
   return results;
+}
+"""
+
+
+# Clicks "Show more" in the first post of a post page, so the whole text is on the page before it is read.
+EXPAND_JS = r"""
+() => {
+  const article = document.querySelector('article');
+  if (!article) return false;
+  const control = Array.from(article.querySelectorAll('a, button, [role="button"], span')).find(
+    (el) => el.textContent.trim() === 'Show more'
+      && (el.children.length === 0 || el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button'));
+  if (!control) return false;
+  control.click();
+  return true;
 }
 """
 
@@ -171,14 +193,19 @@ def to_tweet(item: dict, profile: str) -> Tweet | None:
     if reject_reason(item, profile):
         return None
     is_retweet = item["author"].lower() != profile.lower()
+    text = item.get("text") or ""
+    truncated = bool(item.get("truncated"))
+    without_control = re.sub(r"\s*Show more\s*$", "", text)
+    if without_control != text:  # the "Show more" control must never reach the message
+        text, truncated = without_control.rstrip(), True
     return Tweet(
         id=item["id"],
         author=item["author"],
         display_name=item.get("displayName") or item["author"],
-        text=item.get("text") or "",
+        text=text,
         url_hints=dict(item.get("hints") or {}),
         is_retweet=is_retweet,
-        truncated=bool(item.get("truncated")),
+        truncated=truncated,
         reposter_name=_reposter(item.get("context")) if is_retweet else "",
         sort_id=item.get("sort_id") or item["id"],
     )
@@ -478,15 +505,20 @@ class XScraper:
                     await asyncio.gather(*pending, return_exceptions=True)
 
     async def fill_full_text(self, tweet: Tweet) -> None:
-        """The timeline cuts long posts at 'Show more'; open the post page to get the whole text."""
+        """The timeline cuts long posts at 'Show more'. Open the post page, press 'Show more' there if it is still
+        offered, and read the whole text."""
         page = await self._context.new_page()
         try:
             await page.goto(tweet.url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
             await page.wait_for_selector(ARTICLE, timeout=TIMELINE_TIMEOUT_MS)
+            if await page.evaluate(EXPAND_JS):
+                await page.wait_for_timeout(1_000)
             for item in await page.evaluate(EXTRACT_JS):
                 if item["id"] == tweet.id:
-                    tweet.text = item["text"] or tweet.text
+                    tweet.text = re.sub(r"\s*Show more\s*$", "", item["text"] or tweet.text)
                     tweet.url_hints.update(item["hints"])
+                    if item.get("truncated"):
+                        log.warning("%s still offers 'Show more' after opening it; the text may be cut", tweet.url)
                     tweet.truncated = False
                     break
         except Exception as exc:  # noqa: BLE001

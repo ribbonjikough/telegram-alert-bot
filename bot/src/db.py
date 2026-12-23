@@ -5,6 +5,9 @@ reasons the columns twitter_username and twitter_url hold the generic key and UR
 """
 from __future__ import annotations
 
+import asyncio
+import functools
+
 import aiosqlite
 
 SCHEMA = """
@@ -75,10 +78,21 @@ COMMIT;
 """
 
 
+def _locked(method):
+    """Run a write as one uninterrupted unit. Several pipelines share one connection, and without this their
+    statements and commits could interleave, so one pipeline would commit half of another's transaction."""
+    @functools.wraps(method)
+    async def wrapper(self, *args, **kwargs):
+        async with self._lock:
+            return await method(self, *args, **kwargs)
+    return wrapper
+
+
 class Database:
     def __init__(self, path) -> None:
         self._path = str(path)
         self._db: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()  # serialises writes; reads stay concurrent
 
     async def connect(self) -> None:
         self._db = await aiosqlite.connect(self._path)
@@ -95,6 +109,7 @@ class Database:
             await self._db.close()
             self._db = None
 
+    @_locked
     async def _write(self, sql: str, params: tuple = ()) -> int:
         cur = await self._db.execute(sql, params)
         await self._db.commit()
@@ -131,6 +146,7 @@ class Database:
         rows = await self._read("SELECT * FROM destinations WHERE target_chat_id = ?", (chat_id,))
         return rows[0] if rows else None
 
+    @_locked
     async def delete_destination(self, chat_id: int) -> bool:
         """Remove a destination together with its subscriptions and dedup memory (start over)."""
         cur = await self._db.execute("DELETE FROM destinations WHERE target_chat_id = ?", (chat_id,))
@@ -140,6 +156,7 @@ class Database:
         await self._db.commit()
         return existed
 
+    @_locked
     async def migrate_chat(self, old_id: int, new_id: int) -> None:
         """A group became a supergroup: Telegram gave it a new chat id."""
         for table in ("destinations", "subscriptions", "posted_tweets"):
@@ -156,6 +173,7 @@ class Database:
         )
         return added > 0
 
+    @_locked
     async def remove_subscription(self, chat_id: int, source: str, key: str) -> bool:
         cur = await self._db.execute(
             "DELETE FROM subscriptions WHERE target_chat_id = ? AND source = ? AND twitter_username = ?",
@@ -201,6 +219,7 @@ class Database:
     async def mark_posted(self, chat_id: int, source: str, key: str, post_id: str) -> None:
         await self.mark_posted_many(chat_id, source, key, [post_id])
 
+    @_locked
     async def mark_posted_many(self, chat_id: int, source: str, key: str, post_ids: list[str]) -> None:
         for post_id in post_ids:
             await self._db.execute(

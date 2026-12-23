@@ -6,6 +6,7 @@ add a row to docs/supportedsites.md.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,11 @@ class Session:
     def __init__(self, site: "Site", env: Env) -> None:
         self.site = site
         self.env = env
+        self.slots = asyncio.Semaphore(self.concurrency())
+
+    def concurrency(self) -> int:
+        """How many requests to this site may run at the same time (X tabs, Danbooru calls)."""
+        return 1
 
     async def __aenter__(self) -> "Session":
         return self
@@ -61,6 +67,15 @@ class Session:
     async def fetch_posts(self, key: str, url: str = "") -> list[Post]:
         """Recent posts of one key, newest first. url is the stored subscription URL (it keeps the typed casing)."""
         raise NotImplementedError
+
+    async def fetch(self, key: str, url: str = "") -> list[Post]:
+        """fetch_posts under the site's concurrency limit, then the site's polite pause while the slot is still held."""
+        async with self.slots:
+            try:
+                return await self.fetch_posts(key, url)
+            finally:
+                if self.site.pause_between_keys:
+                    await asyncio.sleep(self.site.pause_between_keys)
 
     async def prepare(self, post: Post) -> Prepared:
         """Download media and build the Telegram messages for one post."""

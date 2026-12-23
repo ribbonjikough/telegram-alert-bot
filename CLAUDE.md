@@ -16,7 +16,8 @@ Guidance for Claude (and other agents) working in this repository.
 ## Layout
 
 - `bot/src` application code, `bot/tests` unit tests (stdlib unittest), `bot/scripts` setup scripts,
-  `bot/tools` manual tools, `docs` documentation, `logs` runtime logs (ignored by git).
+  `bot/tools` manual tools, `docs` documentation, `plans` design notes for future work (see
+  `plans/multi_user_pipelines.md`), `logs` runtime logs (ignored by git).
 - Run from the repository root with the venv active: `python -m bot.src.main`.
 - Tests: `python -m unittest discover -s bot/tests -t .`
 
@@ -32,6 +33,13 @@ Guidance for Claude (and other agents) working in this repository.
 - A new website is one file in `bot/src/supportedsites/` (see `docs/supportedsites.md`): a `Site` subclass, a module
   level `SITE`, an entry in `ENABLED` and a row in the docs table. `checker.py` and `handlers.py` must stay site-agnostic.
 - Every Telegram send to a chat goes through `tg_call(..., chat_id=...)` so it is paced under Telegram's limits.
+- The check runs one concurrent pipeline per destination (`checker.py`); the subscriptions inside a destination stay
+  sequential so its posts keep their order. Feeds and media preparation are shared per cycle through in-flight tasks.
+  Never fetch a feed from inside a pipeline directly: go through `_Cycle.posts()` and `_Cycle.prepare()`.
+- Site limits live in `Session.concurrency()` (X tabs, Danbooru requests). Database writes must use the `_locked`
+  decorator in `db.py`, never a bare `execute` plus `commit` outside it.
+- Run modes: `python -m bot.src.main` is normal mode (3 X tabs, or `X_MAX_TABS` 2), `--lite` or `--mode lite` is
+  lite mode (1 X tab, for low RAM or X rate-limit caution). Danbooru and Telegram stay parallel in both.
 - Keep changes small. New non-trivial logic gets a unit test in `bot/tests`.
 
 ## Behaviour decided with the owner

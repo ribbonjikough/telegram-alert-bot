@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from dataclasses import replace
 
 from telegram import BotCommand
 from telegram.error import InvalidToken
 from telegram.ext import Application, ContextTypes
 
 from bot.src.checker import Checker
+from bot.src.cli import parse_mode, resolve_x_tabs
 from bot.src.config import FIRST_CHECK_DELAY_SECONDS, ConfigError, load_settings
 from bot.src.db import Database
 from bot.src.handlers import register
@@ -22,7 +24,7 @@ COMMANDS = [
     BotCommand("group", "Choose or configure a group"),
     BotCommand("channel", "Choose or configure a channel"),
     BotCommand("group_list", "List saved groups and channels"),
-    BotCommand("add", "Subscribe to an X account"),
+    BotCommand("add", "Subscribe to an X account or a Danbooru search"),
     BotCommand("remove", "Remove a subscription"),
     BotCommand("list", "Show subscriptions"),
     BotCommand("check", "Check all feeds now"),
@@ -55,7 +57,9 @@ async def post_init(app: Application) -> None:
     except InvalidToken:
         log.critical("Telegram rejected TELEGRAM_BOT_TOKEN. Check the value in .env.")
         raise SystemExit(1) from None
-    log.success("Bot started as @%s, checking every %d seconds", me.username, settings.check_interval)
+    log.success("Bot started as @%s, checking every %d seconds, %s mode (%d X tab%s at a time)", me.username,
+                settings.check_interval, "lite" if settings.x_max_tabs == 1 else "normal", settings.x_max_tabs,
+                "" if settings.x_max_tabs == 1 else "s")
 
 
 async def post_shutdown(app: Application) -> None:
@@ -74,12 +78,14 @@ async def scheduled_check(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def main() -> None:
+    mode = parse_mode()  # --lite or --mode lite: one X tab; normal (default): several
     setup_logging()
     try:
         settings = load_settings()
     except ConfigError as exc:
         log.critical("%s", exc)
         sys.exit(1)
+    settings = replace(settings, x_max_tabs=resolve_x_tabs(mode, settings.x_max_tabs))
     app = Application.builder().token(settings.token).post_init(post_init).post_shutdown(post_shutdown).build()
     app.bot_data["settings"] = settings
     register(app)

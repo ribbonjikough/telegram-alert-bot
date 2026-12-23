@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 from contextlib import suppress
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -17,8 +18,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
-from bot.src.config import (CHUNK_LIMIT, DANBOORU_MAX_TAGS, DANBOORU_PAGE_LIMIT, DANBOORU_PAGE_PAUSE,
-                            DANBOORU_PAGES, MAX_UPLOAD_BYTES)
+from bot.src.config import (CHUNK_LIMIT, DANBOORU_MAX_CONCURRENT, DANBOORU_MAX_TAGS, DANBOORU_PAGE_LIMIT,
+                            DANBOORU_PAGE_PAUSE, DANBOORU_PAGES, MAX_UPLOAD_BYTES)
 from bot.src.media import MediaError, MediaItem, MediaTooLarge, download, gallery_dl_media
 from bot.src.models import Prepared
 from bot.src.supportedsites.common import FetchError, Post, Session, Site, Subscription
@@ -214,6 +215,9 @@ def _message(resp) -> str:
 
 
 class DanbooruSession(Session):
+    def concurrency(self) -> int:
+        return DANBOORU_MAX_CONCURRENT  # requests at the same time, shared by every destination
+
     def _credentials(self) -> tuple[str, str]:
         settings = self.env.settings
         if not (settings.danbooru_username and settings.danbooru_api_key):
@@ -297,7 +301,8 @@ class DanbooruSession(Session):
                     "username": settings.danbooru_username, "password": settings.danbooru_api_key}}})
                 args = ("--config", str(config_path))
                 redact = (settings.danbooru_api_key,)
-            items = await gallery_dl_media(post_url, args, redact)
+            async with self.slots:  # gallery-dl asks Danbooru for the post as well
+                items = await gallery_dl_media(post_url, args, redact)
         finally:
             with suppress(OSError):
                 config_path.unlink(missing_ok=True)
@@ -317,8 +322,8 @@ class DanbooruSession(Session):
 
     async def _video(self, post_id: str, post_url: str) -> Path | None:
         """A ready-to-upload mp4 for the post, or None when the preview message should be used instead."""
-        folder = self.env.tmp / f"danbooru_{post_id}"
-        folder.mkdir(exist_ok=True)
+        # A folder of its own: two searches can contain the same post and are prepared at the same time.
+        folder = Path(tempfile.mkdtemp(prefix=f"danbooru_{post_id}_", dir=self.env.tmp))
         try:
             video = await self._find_video(post_url, folder)
             if video is None:

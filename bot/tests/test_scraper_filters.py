@@ -41,6 +41,24 @@ class ToTweet(unittest.TestCase):
         self.assertEqual(to_tweet(item(author="Other", context="reposted"), "Acme").reposter_name, "")
 
 
+class ShowMore(unittest.TestCase):
+    def test_the_show_more_control_never_stays_in_the_text(self):
+        for raw in ("Cut text... Show more", "Cut text...\nShow more", "Cut text...   Show more  "):
+            with self.subTest(raw=raw):
+                tweet = to_tweet(item(text=raw), "Acme")
+                self.assertEqual(tweet.text, "Cut text...")
+                self.assertTrue(tweet.truncated)  # so the full text is fetched from the post page
+
+    def test_the_flag_from_the_page_is_kept(self):
+        tweet = to_tweet(item(text="Cut text...", truncated=True), "Acme")
+        self.assertEqual((tweet.text, tweet.truncated), ("Cut text...", True))
+
+    def test_ordinary_text_is_untouched(self):
+        raw = "Please show more love. Show more details tomorrow"
+        tweet = to_tweet(item(text=raw), "Acme")
+        self.assertEqual((tweet.text, tweet.truncated), (raw, False))
+
+
 class PageOrder(unittest.TestCase):
     def test_sort_ids_from_page_position_keep_the_timeline_order(self):
         # A fresh repost of an old post (small id) must stay first, as it is on the page.

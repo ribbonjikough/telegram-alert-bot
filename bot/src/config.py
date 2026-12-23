@@ -23,6 +23,8 @@ DANBOORU_PAGES = 5            # pages read per Danbooru search, on the first run
 DANBOORU_PAGE_LIMIT = 20      # posts per page
 DANBOORU_PAGE_PAUSE = 1.0     # seconds between two page requests
 DANBOORU_MAX_TAGS = 3         # tags per search link
+DANBOORU_MAX_CONCURRENT = 2   # Danbooru requests that may run at the same time across all destinations
+NORMAL_X_TABS = 3             # Chromium tabs reading X at the same time in normal mode (lite mode uses 1)
 
 
 class ConfigError(RuntimeError):
@@ -38,6 +40,7 @@ class Settings:
     db_path: Path
     danbooru_username: str = ""
     danbooru_api_key: str = ""
+    x_max_tabs: int = NORMAL_X_TABS
 
 
 def _required(name: str) -> str:
@@ -72,6 +75,12 @@ def load_settings() -> Settings:
         raise ConfigError("CHECK_INTERVAL_SECONDS must be a number.") from None
     if interval < 60:
         raise ConfigError("CHECK_INTERVAL_SECONDS must be at least 60.")
+    try:
+        tabs = int(os.getenv("X_MAX_TABS", str(NORMAL_X_TABS)) or NORMAL_X_TABS)
+    except ValueError:
+        raise ConfigError("X_MAX_TABS must be a number from 1 to 3.") from None
+    if not 1 <= tabs <= 3:
+        raise ConfigError("X_MAX_TABS must be a number from 1 to 3.")
     return Settings(
         token=token,
         allowed_user_id=allowed,
@@ -80,4 +89,5 @@ def load_settings() -> Settings:
         db_path=resolve_path(os.getenv("DB_PATH", "bot_memory.db")),
         danbooru_username=_optional("DANBOORU_USERNAME"),
         danbooru_api_key=_optional("DANBOORU_API_KEY"),
+        x_max_tabs=tabs,
     )
